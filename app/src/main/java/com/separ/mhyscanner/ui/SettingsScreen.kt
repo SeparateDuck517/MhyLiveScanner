@@ -9,14 +9,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ElevatedCard
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -35,7 +32,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.separ.mhyscanner.BuildConfig
 import com.separ.mhyscanner.data.AccountStore
 import kotlin.math.roundToInt
@@ -148,18 +144,6 @@ fun SettingsScreen(accountStore: AccountStore) {
                         suffix = { Text("ms") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                     )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf(0, 200, 500, 1000, 2000)) { preset ->
-                            FilterChip(
-                                selected = settings.scanDelayMs == preset,
-                                onClick = {
-                                    delayInput = preset.toString()
-                                    accountStore.updateSettings { it.copy(scanDelayMs = preset) }
-                                },
-                                label = { Text("${preset}ms", fontSize = 12.sp) }
-                            )
-                        }
-                    }
                     Text(
                         "捕获游戏二维码后等待该毫秒数再发起扫码请求；0ms 为零延迟立即抢码",
                         style = MaterialTheme.typography.bodySmall,
@@ -223,12 +207,12 @@ fun SettingsScreen(accountStore: AccountStore) {
             ) {
                 Text("关于 MhyLiveScanner", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "版本 v${BuildConfig.VERSION_NAME} · 纯原生 Kotlin + MediaCodec 硬件解码 + ZXing Y-Plane 直扫",
+                    "版本 v${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    "协议参考自 DSVVA/MHY_Scanner（仅官服直播流抢码精简移植版）",
+                    "协议参考自 DSVVA/MHY_Scanner",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

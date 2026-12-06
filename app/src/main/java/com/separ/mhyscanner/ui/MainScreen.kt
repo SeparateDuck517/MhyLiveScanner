@@ -29,14 +29,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -52,6 +50,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -250,14 +249,13 @@ fun HomeMonitorScreen(
     // Scan delay quick-config dialog
     if (showDelayDialog) {
         var delayText by remember(settings.scanDelayMs) { mutableStateOf(settings.scanDelayMs.toString()) }
-        val presets = listOf(0, 200, 500, 1000, 2000)
         AlertDialog(
             onDismissRequest = { showDelayDialog = false },
             title = { Text("设置扫码延迟") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "捕获游戏二维码后等待指定毫秒再发起扫码请求（范围 0–10000 ms，0 表示零延迟立即抢码）。",
+                        text = "捕获游戏二维码后等待指定毫秒再发起扫码请求（0–10000 ms，0 为立即抢码）。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -272,15 +270,6 @@ fun HomeMonitorScreen(
                         suffix = { Text("ms") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                     )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(presets) { preset ->
-                            FilterChip(
-                                selected = delayText.toIntOrNull() == preset,
-                                onClick = { delayText = preset.toString() },
-                                label = { Text(if (preset == 0) "0ms" else "${preset}ms", fontSize = 12.sp) }
-                            )
-                        }
-                    }
                 }
             },
             confirmButton = {
@@ -543,15 +532,17 @@ fun HomeMonitorScreen(
                 }
 
                 // Quick Toggles: Auto-login, Scan Delay & Optional Preview Frame
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                         Text("自动确认登录", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "识别后直接确认，跳过弹窗抢最快速度",
+                            "识别后直接确认，跳过弹窗",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -567,35 +558,40 @@ fun HomeMonitorScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { showDelayDialog = true },
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { showDelayDialog = true }
+                        .padding(vertical = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Timer,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                        Text("扫码延迟", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "捕获二维码后延迟发起扫码",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Column {
-                            Text("扫码延迟", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                "捕获二维码后等待再发扫码请求，监听中实时生效",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "${settings.scanDelayMs} ms",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = "修改延迟",
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer
                             )
                         }
-                    }
-                    OutlinedButton(onClick = { showDelayDialog = true }) {
-                        Text(
-                            text = if (settings.scanDelayMs == 0) "0 ms" else "${settings.scanDelayMs} ms",
-                            fontSize = 12.sp
-                        )
                     }
                 }
 
@@ -604,25 +600,13 @@ fun HomeMonitorScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = if (settings.previewEnabled) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                        Text("画面预览", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "默认关闭；开启后约 2fps 显示灰度帧",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Column {
-                            Text("画面预览（可选）", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "默认关闭省电降延迟；开启后约 2fps 显示灰度帧",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
                     }
                     Switch(
                         checked = settings.previewEnabled,
