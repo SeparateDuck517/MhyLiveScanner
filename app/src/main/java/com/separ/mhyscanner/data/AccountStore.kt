@@ -3,6 +3,8 @@ package com.separ.mhyscanner.data
 import android.content.Context
 import com.separ.mhyscanner.model.Account
 import com.separ.mhyscanner.model.AppSettings
+import com.separ.mhyscanner.model.FavoriteRoom
+import com.separ.mhyscanner.model.LivePlatform
 import com.separ.mhyscanner.model.PersistedConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,6 +29,9 @@ class AccountStore(context: Context) {
 
     private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    private val _favoriteRooms = MutableStateFlow<List<FavoriteRoom>>(emptyList())
+    val favoriteRooms: StateFlow<List<FavoriteRoom>> = _favoriteRooms.asStateFlow()
 
     init {
         load()
@@ -61,17 +66,22 @@ class AccountStore(context: Context) {
             val finalSettings = ensuredSettings.copy(selectedAccountUid = validSelected)
             _accounts.value = loaded.accounts
             _settings.value = finalSettings
+            _favoriteRooms.value = loaded.favoriteRooms
 
             if (!configFile.exists() || finalSettings != loaded.settings) {
-                saveLocked(loaded.accounts, finalSettings)
+                saveLocked(loaded.accounts, finalSettings, loaded.favoriteRooms)
             }
         }
     }
 
-    private fun saveLocked(accounts: List<Account>, settings: AppSettings) {
+    private fun saveLocked(
+        accounts: List<Account>,
+        settings: AppSettings,
+        favoriteRooms: List<FavoriteRoom> = _favoriteRooms.value
+    ) {
         try {
             val tmp = File(configFile.parentFile, "config.json.tmp")
-            tmp.writeText(json.encodeToString(PersistedConfig(accounts, settings)))
+            tmp.writeText(json.encodeToString(PersistedConfig(accounts, settings, favoriteRooms)))
             if (!tmp.renameTo(configFile)) {
                 configFile.writeText(tmp.readText())
                 tmp.delete()
@@ -141,7 +151,35 @@ class AccountStore(context: Context) {
         synchronized(lock) {
             val updated = transform(_settings.value)
             _settings.value = updated
-            saveLocked(_accounts.value, updated)
+            saveLocked(_accounts.value, updated, _favoriteRooms.value)
+        }
+    }
+
+    fun upsertFavoriteRoom(platform: LivePlatform, roomId: String, name: String) {
+        val cleanRoom = roomId.trim()
+        if (cleanRoom.isBlank()) return
+        val cleanName = name.trim()
+        val id = "${platform.name}:$cleanRoom"
+        synchronized(lock) {
+            val existing = _favoriteRooms.value
+            val idx = existing.indexOfFirst { it.id == id }
+            val updated = if (idx >= 0) {
+                existing.toMutableList().apply {
+                    this[idx] = FavoriteRoom(id = id, platform = platform, roomId = cleanRoom, name = cleanName)
+                }
+            } else {
+                existing + FavoriteRoom(id = id, platform = platform, roomId = cleanRoom, name = cleanName)
+            }
+            _favoriteRooms.value = updated
+            saveLocked(_accounts.value, _settings.value, updated)
+        }
+    }
+
+    fun deleteFavoriteRoom(id: String) {
+        synchronized(lock) {
+            val updated = _favoriteRooms.value.filterNot { it.id == id }
+            _favoriteRooms.value = updated
+            saveLocked(_accounts.value, _settings.value, updated)
         }
     }
 

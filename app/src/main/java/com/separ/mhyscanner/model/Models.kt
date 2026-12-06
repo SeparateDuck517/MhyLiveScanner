@@ -46,11 +46,19 @@ enum class GameType(
 }
 
 @Serializable
-enum class LivePlatform(val displayName: String) {
-    BILIBILI("B 站直播"),
-    DOUYIN("抖音直播"),
-    DIRECT_FLV("FLV 直链")
+enum class LivePlatform(val displayName: String, val shortLabel: String) {
+    BILIBILI("B 站直播", "B站"),
+    DOUYIN("抖音直播", "抖音"),
+    DIRECT_FLV("FLV 直链", "FLV")
 }
+
+@Serializable
+data class FavoriteRoom(
+    val id: String,
+    val platform: LivePlatform,
+    val roomId: String,
+    val name: String = ""
+)
 
 @Serializable
 data class Account(
@@ -69,6 +77,7 @@ data class AppSettings(
     val previewEnabled: Boolean = false,
     val tryHarder: Boolean = false,
     val maxScanFps: Int = 10,
+    val scanDelayMs: Int = 0,
     val biliCookie: String = "",
     val douyinCookie: String = "",
     val lastPlatform: LivePlatform = LivePlatform.BILIBILI,
@@ -80,7 +89,8 @@ data class AppSettings(
 @Serializable
 data class PersistedConfig(
     val accounts: List<Account> = emptyList(),
-    val settings: AppSettings = AppSettings()
+    val settings: AppSettings = AppSettings(),
+    val favoriteRooms: List<FavoriteRoom> = emptyList()
 )
 
 data class PendingLoginConfirm(

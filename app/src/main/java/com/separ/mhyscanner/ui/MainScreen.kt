@@ -1,6 +1,7 @@
 package com.separ.mhyscanner.ui
 
 import android.graphics.Bitmap
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -25,9 +27,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.ClearAll
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -39,6 +46,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +68,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -67,6 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.separ.mhyscanner.data.AccountStore
+import com.separ.mhyscanner.model.FavoriteRoom
 import com.separ.mhyscanner.model.LivePlatform
 import com.separ.mhyscanner.model.LogLevel
 import com.separ.mhyscanner.model.ScannerState
@@ -78,8 +88,10 @@ fun HomeMonitorScreen(
     controller: ScannerController,
     onGoToAccounts: () -> Unit
 ) {
+    val context = LocalContext.current
     val accounts by accountStore.accounts.collectAsState()
     val settings by accountStore.settings.collectAsState()
+    val favoriteRooms by accountStore.favoriteRooms.collectAsState()
     val state by controller.state.collectAsState()
     val stats by controller.stats.collectAsState()
     val previewBitmap by controller.previewBitmap.collectAsState()
@@ -89,10 +101,204 @@ fun HomeMonitorScreen(
     var roomInput by remember(settings.lastRoomId) { mutableStateOf(settings.lastRoomId) }
     var accountMenuExpanded by remember { mutableStateOf(false) }
 
+    var favoriteEditorTarget by remember { mutableStateOf<FavoriteRoom?>(null) }
+    var showManageFavoritesDialog by remember { mutableStateOf(false) }
+    var showDelayDialog by remember { mutableStateOf(false) }
+
+    val currentFav = remember(favoriteRooms, selectedPlatform, roomInput) {
+        val trimmed = roomInput.trim()
+        if (trimmed.isEmpty()) null
+        else favoriteRooms.firstOrNull { it.platform == selectedPlatform && it.roomId == trimmed }
+    }
+
     val selectedAccount = remember(accounts, settings.selectedAccountUid) {
         accounts.firstOrNull { it.uid == settings.selectedAccountUid } ?: accounts.firstOrNull()
     }
     val isRunning = state is ScannerState.Connecting || state is ScannerState.Monitoring
+
+    // Add / edit favorite room dialog
+    favoriteEditorTarget?.let { target ->
+        val alreadyExists = favoriteRooms.any { it.id == target.id }
+        var remark by remember(target.id, target.name) { mutableStateOf(target.name) }
+        AlertDialog(
+            onDismissRequest = { favoriteEditorTarget = null },
+            title = { Text(if (alreadyExists) "编辑收藏直播间" else "收藏直播间") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "${target.platform.displayName} · ${target.roomId}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = remark,
+                        onValueChange = { remark = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("主播/直播间备注名（可选）") },
+                        placeholder = { Text("留空则直接显示 RID") }
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    accountStore.upsertFavoriteRoom(target.platform, target.roomId, remark)
+                    favoriteEditorTarget = null
+                    Toast.makeText(context, "已保存收藏直播间", Toast.LENGTH_SHORT).show()
+                }) {
+                    Text("保存")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (alreadyExists) {
+                        TextButton(onClick = {
+                            accountStore.deleteFavoriteRoom(target.id)
+                            favoriteEditorTarget = null
+                            Toast.makeText(context, "已移除收藏", Toast.LENGTH_SHORT).show()
+                        }) {
+                            Text("移除收藏", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    TextButton(onClick = { favoriteEditorTarget = null }) {
+                        Text("取消")
+                    }
+                }
+            }
+        )
+    }
+
+    // Manage favorite rooms dialog
+    if (showManageFavoritesDialog) {
+        AlertDialog(
+            onDismissRequest = { showManageFavoritesDialog = false },
+            title = { Text("管理收藏直播间 (${favoriteRooms.size})") },
+            text = {
+                if (favoriteRooms.isEmpty()) {
+                    Text("暂无收藏直播间", style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 300.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(favoriteRooms, key = { it.id }) { fav ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (!isRunning) {
+                                            selectedPlatform = fav.platform
+                                            roomInput = fav.roomId
+                                            showManageFavoritesDialog = false
+                                        }
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = fav.name.ifBlank { fav.roomId },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${fav.platform.shortLabel} · ${fav.roomId}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        showManageFavoritesDialog = false
+                                        favoriteEditorTarget = fav
+                                    },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = "编辑备注", modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(
+                                    onClick = { accountStore.deleteFavoriteRoom(fav.id) },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = "删除收藏",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            HorizontalDivider()
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showManageFavoritesDialog = false }) {
+                    Text("完成")
+                }
+            }
+        )
+    }
+
+    // Scan delay quick-config dialog
+    if (showDelayDialog) {
+        var delayText by remember(settings.scanDelayMs) { mutableStateOf(settings.scanDelayMs.toString()) }
+        val presets = listOf(0, 200, 500, 1000, 2000)
+        AlertDialog(
+            onDismissRequest = { showDelayDialog = false },
+            title = { Text("设置扫码延迟") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "捕获游戏二维码后等待指定毫秒再发起扫码请求（范围 0–10000 ms，0 表示零延迟立即抢码）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = delayText,
+                        onValueChange = { input ->
+                            delayText = input.filter { it.isDigit() }.take(5)
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("延迟时间 (ms)") },
+                        suffix = { Text("ms") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(presets) { preset ->
+                            FilterChip(
+                                selected = delayText.toIntOrNull() == preset,
+                                onClick = { delayText = preset.toString() },
+                                label = { Text(if (preset == 0) "0ms" else "${preset}ms", fontSize = 12.sp) }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val value = (delayText.toIntOrNull() ?: 0).coerceIn(0, 10_000)
+                    accountStore.updateSettings { it.copy(scanDelayMs = value) }
+                    showDelayDialog = false
+                }) {
+                    Text("确定")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDelayDialog = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
 
     // Manual login confirm dialog
     if (state is ScannerState.PendingConfirm) {
@@ -256,10 +462,87 @@ fun HomeMonitorScreen(
                         } else {
                             KeyboardType.Number
                         }
-                    )
+                    ),
+                    trailingIcon = {
+                        IconButton(
+                            onClick = {
+                                val trimmed = roomInput.trim()
+                                if (trimmed.isNotEmpty()) {
+                                    favoriteEditorTarget = currentFav ?: FavoriteRoom(
+                                        id = "${selectedPlatform.name}:$trimmed",
+                                        platform = selectedPlatform,
+                                        roomId = trimmed,
+                                        name = ""
+                                    )
+                                }
+                            },
+                            enabled = roomInput.isNotBlank()
+                        ) {
+                            Icon(
+                                imageVector = if (currentFav != null) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                contentDescription = if (currentFav != null) "编辑收藏" else "收藏直播间",
+                                tint = if (currentFav != null) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                    }
                 )
 
-                // Quick Toggles: Auto-login & Optional Preview Frame
+                // Saved favorite rooms bar
+                if (favoriteRooms.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "收藏直播间 (${favoriteRooms.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "管理",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clickable { showManageFavoritesDialog = true }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(favoriteRooms, key = { it.id }) { fav ->
+                                val isCurrent = selectedPlatform == fav.platform && roomInput.trim() == fav.roomId
+                                FilterChip(
+                                    selected = isCurrent,
+                                    enabled = !isRunning,
+                                    onClick = {
+                                        if (!isRunning) {
+                                            selectedPlatform = fav.platform
+                                            roomInput = fav.roomId
+                                        }
+                                    },
+                                    label = {
+                                        Text(
+                                            text = "[${fav.platform.shortLabel}] ${fav.name.ifBlank { fav.roomId }}",
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Quick Toggles: Auto-login, Scan Delay & Optional Preview Frame
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -279,6 +562,41 @@ fun HomeMonitorScreen(
                             accountStore.updateSettings { it.copy(autoLogin = checked) }
                         }
                     )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showDelayDialog = true },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Timer,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Column {
+                            Text("扫码延迟", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "捕获二维码后等待再发扫码请求，监听中实时生效",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    OutlinedButton(onClick = { showDelayDialog = true }) {
+                        Text(
+                            text = if (settings.scanDelayMs == 0) "0 ms" else "${settings.scanDelayMs} ms",
+                            fontSize = 12.sp
+                        )
+                    }
                 }
 
                 Row(

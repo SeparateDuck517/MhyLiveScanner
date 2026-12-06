@@ -25,6 +25,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -205,9 +206,22 @@ class ScannerController(
 
         try {
             if (parsed.ticket == lastTicket) return false
-            val t0 = System.currentTimeMillis()
-            appendLog(LogLevel.SUCCESS, "捕获 ${parsed.gameType.displayName} 二维码 (ticket=${parsed.ticket.take(8)}...)")
+            val delayMs = accountStore.settings.value.scanDelayMs.coerceIn(0, 10_000)
+            if (delayMs > 0) {
+                appendLog(
+                    LogLevel.SUCCESS,
+                    "捕获 ${parsed.gameType.displayName} 二维码 (ticket=${parsed.ticket.take(8)}...)，按设定延迟 ${delayMs}ms 后发起扫码..."
+                )
+                delay(delayMs.toLong())
+                if (!isRunning()) {
+                    appendLog(LogLevel.WARN, "延迟等待期间已停止监听，取消本次扫码")
+                    return true
+                }
+            } else {
+                appendLog(LogLevel.SUCCESS, "捕获 ${parsed.gameType.displayName} 二维码 (ticket=${parsed.ticket.take(8)}...)")
+            }
 
+            val t0 = System.currentTimeMillis()
             val scanRes = mhyApi.pandaScanQrCode(parsed.gameType, parsed.ticket)
             if (scanRes.isFailure) {
                 appendLog(LogLevel.ERROR, "抢码失败: ${scanRes.exceptionOrNull()?.message}")

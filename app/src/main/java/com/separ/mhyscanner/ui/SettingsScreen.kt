@@ -9,10 +9,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -29,7 +33,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.separ.mhyscanner.BuildConfig
 import com.separ.mhyscanner.data.AccountStore
 import kotlin.math.roundToInt
@@ -41,6 +47,7 @@ fun SettingsScreen(accountStore: AccountStore) {
 
     var biliCookie by remember(settings.biliCookie) { mutableStateOf(settings.biliCookie) }
     var douyinCookie by remember(settings.douyinCookie) { mutableStateOf(settings.douyinCookie) }
+    var delayInput by remember(settings.scanDelayMs) { mutableStateOf(settings.scanDelayMs.toString()) }
 
     Column(
         modifier = Modifier
@@ -106,6 +113,55 @@ fun SettingsScreen(accountStore: AccountStore) {
                     )
                     Text(
                         "建议 8–12 FPS：兼顾抢码响应速度与低发热",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                HorizontalDivider()
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("扫码延迟 (捕获后等待时间)", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = if (settings.scanDelayMs == 0) "0 ms (立即)" else "${settings.scanDelayMs} ms",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    OutlinedTextField(
+                        value = delayInput,
+                        onValueChange = { raw ->
+                            val digits = raw.filter { it.isDigit() }.take(5)
+                            delayInput = digits
+                            val parsed = (digits.toIntOrNull() ?: 0).coerceIn(0, 10_000)
+                            accountStore.updateSettings { it.copy(scanDelayMs = parsed) }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("自定义延迟毫秒 (0–10000)") },
+                        suffix = { Text("ms") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(listOf(0, 200, 500, 1000, 2000)) { preset ->
+                            FilterChip(
+                                selected = settings.scanDelayMs == preset,
+                                onClick = {
+                                    delayInput = preset.toString()
+                                    accountStore.updateSettings { it.copy(scanDelayMs = preset) }
+                                },
+                                label = { Text("${preset}ms", fontSize = 12.sp) }
+                            )
+                        }
+                    }
+                    Text(
+                        "捕获游戏二维码后等待该毫秒数再发起扫码请求；0ms 为零延迟立即抢码",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
