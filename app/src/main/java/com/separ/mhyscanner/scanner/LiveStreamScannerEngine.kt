@@ -1,13 +1,10 @@
 package com.separ.mhyscanner.scanner
 
 import android.graphics.Bitmap
-import android.graphics.ImageFormat
-import android.media.ImageReader
 import android.media.MediaCodec
+import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.os.Build
-import android.os.Handler
-import android.os.HandlerThread
 import com.separ.mhyscanner.model.LogLevel
 import com.separ.mhyscanner.model.ScanStats
 import kotlinx.coroutines.CancellationException
@@ -15,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.Call
@@ -25,6 +23,7 @@ import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 private class RawYFrame(
     val yBytes: ByteArray,
@@ -34,7 +33,8 @@ private class RawYFrame(
 
 /**
  * Hardware-accelerated zero-buffer FLV live stream QR scanner.
- * Decodes frames via MediaCodec -> ImageReader (YUV_420_888) and scans Y-plane directly.
+ * Decodes via MediaCodec ByteBuffer/Image mode (COLOR_FormatYUV420Flexible, surface = null)
+ * to avoid vendor-compressed UBWC gralloc surfaces on ImageReader, and scans the Y-plane directly.
  * Preview bitmaps are ONLY generated when previewEnabledProvider() returns true.
  */
 class LiveStreamScannerEngine(
@@ -67,13 +67,10 @@ class LiveStreamScannerEngine(
         val scannedCount = AtomicInteger(0)
         val totalScanned = AtomicLong(0)
         val lastScanMs = AtomicLong(0)
-        var currentResolution = "-"
-        var currentCodecLabel = "-"
 
-        val readerThread = HandlerThread("FlvImageReader").apply { start() }
-        val readerHandler = Handler(readerThread.looper)
+        val currentResolution = AtomicReference("-")
+        val currentCodecLabel = AtomicReference("-")
 
-        var imageReader: ImageReader? = null
         var codec: MediaCodec? = null
         var scanJob: Job? = null
         var statsJob: Job? = null
@@ -85,11 +82,11 @@ class LiveStreamScannerEngine(
             // 1. Periodic stats emitter
             statsJob = scope.launch(Dispatchers.Default) {
                 while (isActive && running.get()) {
-                    kotlinx.coroutines.delay(1000L)
+                    delay(1000L)
                     onStats(
                         ScanStats(
-                            resolution = currentResolution,
-                            codec = currentCodecLabel,
+                            resolution = currentResolution.get(),
+                            codec = currentCodecLabel.get(),
                             decodedFps = decodedCount.getAndSet(0),
                             scannedFps = scannedCount.getAndSet(0),
                             totalScanned = totalScanned.get(),
@@ -103,19 +100,11 @@ class LiveStreamScannerEngine(
                 }
             }
 
-            // 2. Dedicated QR scanner consumer (never blocks MediaCodec output)
+            // 2. Dedicated QR scanner consumer (never blocks MediaCodec loop)
             scanJob = scope.launch(Dispatchers.Default) {
                 val qrScanner = QrCodeScanner()
-                var lastScanTimeNs = 0L
                 for (frame in frameChannel) {
                     if (!running.get()) break
-                    val maxFps = maxScanFpsProvider().coerceIn(2, 30)
-                    val minIntervalNs = 1_000_000_000L / maxFps
-                    val nowNs = System.nanoTime()
-                    if (nowNs - lastScanTimeNs < minIntervalNs) {
-                        continue
-                    }
-                    lastScanTimeNs = nowNs
 
                     val t0 = System.nanoTime()
                     val text = qrScanner.decodeYPlane(
@@ -180,47 +169,23 @@ class LiveStreamScannerEngine(
                 val bufferInfo = MediaCodec.BufferInfo()
                 var waitingForKeyFrame = true
                 var activeCodecType: VideoCodecType? = null
+                var outputFormat: MediaFormat? = null
+                var lastExtractTimeNs = 0L
 
                 fun releaseDecoder() {
                     runCatching { codec?.stop() }
                     runCatching { codec?.release() }
                     codec = null
-                    runCatching { imageReader?.close() }
-                    imageReader = null
+                    outputFormat = null
                 }
 
                 fun initDecoder(cfg: FlvVideoPacket.CodecConfig) {
                     releaseDecoder()
-                    val reader = ImageReader.newInstance(1920, 1080, ImageFormat.YUV_420_888, 3)
-                    reader.setOnImageAvailableListener({ r ->
-                        val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
-                        try {
-                            decodedCount.incrementAndGet()
-                            val w = image.width
-                            val h = image.height
-                            currentResolution = "${w}x${h}"
-                            val yPlane = image.planes[0]
-                            val rowStride = yPlane.rowStride
-                            val buffer = yPlane.buffer
-                            val yBytes = ByteArray(w * h)
-                            if (rowStride == w) {
-                                buffer.get(yBytes, 0, w * h)
-                            } else {
-                                var dstPos = 0
-                                for (row in 0 until h) {
-                                    buffer.position(row * rowStride)
-                                    buffer.get(yBytes, dstPos, w)
-                                    dstPos += w
-                                }
-                            }
-                            frameChannel.trySend(RawYFrame(yBytes, w, h))
-                        } catch (_: Exception) {
-                        } finally {
-                            image.close()
-                        }
-                    }, readerHandler)
-
                     val format = MediaFormat.createVideoFormat(cfg.codec.mimeType, 1920, 1080)
+                    format.setInteger(
+                        MediaFormat.KEY_COLOR_FORMAT,
+                        MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+                    )
                     format.setByteBuffer("csd-0", ByteBuffer.wrap(cfg.csd0))
                     if (cfg.csd1 != null) {
                         format.setByteBuffer("csd-1", ByteBuffer.wrap(cfg.csd1))
@@ -230,14 +195,52 @@ class LiveStreamScannerEngine(
                     }
 
                     val mc = MediaCodec.createDecoderByType(cfg.codec.mimeType)
-                    mc.configure(format, reader.surface, null, 0)
+                    mc.configure(format, null, null, 0)
                     mc.start()
-                    imageReader = reader
                     codec = mc
                     activeCodecType = cfg.codec
-                    currentCodecLabel = cfg.codec.label
+                    currentCodecLabel.set(cfg.codec.label)
                     waitingForKeyFrame = true
-                    onLog(LogLevel.INFO, "硬件解码器就绪: ${cfg.codec.label} (低延迟直出 YUV)")
+                    onLog(LogLevel.INFO, "硬件解码器就绪: ${cfg.codec.label} (YUV420 线性内存直出)")
+                }
+
+                fun drainOutput(mc: MediaCodec) {
+                    while (true) {
+                        val outIdx = mc.dequeueOutputBuffer(bufferInfo, 0L)
+                        when {
+                            outIdx >= 0 -> {
+                                try {
+                                    decodedCount.incrementAndGet()
+                                    if (bufferInfo.size > 0 && running.get()) {
+                                        val maxFps = maxScanFpsProvider().coerceIn(2, 30)
+                                        val minIntervalNs = 1_000_000_000L / maxFps
+                                        val nowNs = System.nanoTime()
+                                        if (nowNs - lastExtractTimeNs >= minIntervalNs) {
+                                            lastExtractTimeNs = nowNs
+                                            val frame = extractYFrame(mc, outIdx, outputFormat)
+                                            if (frame != null) {
+                                                currentResolution.set("${frame.width}x${frame.height}")
+                                                frameChannel.trySend(frame)
+                                            }
+                                        }
+                                    }
+                                } catch (_: Exception) {
+                                } finally {
+                                    mc.releaseOutputBuffer(outIdx, false)
+                                }
+                            }
+                            outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                                val fmt = mc.outputFormat
+                                outputFormat = fmt
+                                val (w, h) = resolveFormatSize(fmt)
+                                if (w > 0 && h > 0) {
+                                    currentResolution.set("${w}x${h}")
+                                }
+                                onLog(LogLevel.INFO, "视频流分辨率锁定: ${currentResolution.get()}")
+                            }
+                            else -> break
+                        }
+                    }
                 }
 
                 while (running.get() && scope.isActive) {
@@ -256,8 +259,7 @@ class LiveStreamScannerEngine(
                                 waitingForKeyFrame = false
                             }
 
-                            // Drain any ready output buffers first to avoid stalls
-                            drainOutput(mc, bufferInfo)
+                            drainOutput(mc)
 
                             val inIdx = mc.dequeueInputBuffer(20_000L)
                             if (inIdx >= 0) {
@@ -272,7 +274,7 @@ class LiveStreamScannerEngine(
                                 }
                             }
 
-                            drainOutput(mc, bufferInfo)
+                            drainOutput(mc)
                         }
                     }
                 }
@@ -288,22 +290,99 @@ class LiveStreamScannerEngine(
             statsJob?.cancel()
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
-            runCatching { imageReader?.close() }
-            readerThread.quitSafely()
             onPreviewFrame(null)
         }
     }
 
-    private fun drainOutput(codec: MediaCodec, info: MediaCodec.BufferInfo) {
-        while (true) {
-            val outIdx = codec.dequeueOutputBuffer(info, 0L)
-            if (outIdx >= 0) {
-                codec.releaseOutputBuffer(outIdx, true)
-            } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                continue
-            } else {
-                break
+    private fun resolveFormatSize(fmt: MediaFormat): Pair<Int, Int> {
+        val rawW = if (fmt.containsKey(MediaFormat.KEY_WIDTH)) fmt.getInteger(MediaFormat.KEY_WIDTH) else 0
+        val rawH = if (fmt.containsKey(MediaFormat.KEY_HEIGHT)) fmt.getInteger(MediaFormat.KEY_HEIGHT) else 0
+        val hasCrop = fmt.containsKey("crop-left") && fmt.containsKey("crop-right") &&
+            fmt.containsKey("crop-top") && fmt.containsKey("crop-bottom")
+        return if (hasCrop) {
+            val w = fmt.getInteger("crop-right") - fmt.getInteger("crop-left") + 1
+            val h = fmt.getInteger("crop-bottom") - fmt.getInteger("crop-top") + 1
+            w to h
+        } else {
+            rawW to rawH
+        }
+    }
+
+    private fun extractYFrame(
+        codec: MediaCodec,
+        outIdx: Int,
+        outputFormat: MediaFormat?
+    ): RawYFrame? {
+        // Path 1: Standard linear YUV Image from MediaCodec
+        val image = runCatching { codec.getOutputImage(outIdx) }.getOrNull()
+        if (image != null) {
+            try {
+                val crop = image.cropRect
+                val left = crop.left.coerceIn(0, image.width)
+                val top = crop.top.coerceIn(0, image.height)
+                val w = crop.width().coerceAtMost(image.width - left)
+                val h = crop.height().coerceAtMost(image.height - top)
+                if (w <= 0 || h <= 0) return null
+
+                val yPlane = image.planes[0]
+                val buf = yPlane.buffer.duplicate()
+                val rowStride = yPlane.rowStride
+                val pixelStride = yPlane.pixelStride
+                val yBytes = ByteArray(w * h)
+
+                if (pixelStride == 1) {
+                    if (left == 0 && top == 0 && rowStride == w && buf.remaining() >= w * h) {
+                        buf.position(0)
+                        buf.get(yBytes, 0, w * h)
+                    } else {
+                        var dst = 0
+                        for (row in 0 until h) {
+                            val srcPos = (top + row) * rowStride + left
+                            if (srcPos + w > buf.limit()) break
+                            buf.position(srcPos)
+                            buf.get(yBytes, dst, w)
+                            dst += w
+                        }
+                    }
+                } else {
+                    var dst = 0
+                    for (row in 0 until h) {
+                        val rowBase = (top + row) * rowStride + left * pixelStride
+                        for (col in 0 until w) {
+                            val idx = rowBase + col * pixelStride
+                            if (idx < buf.limit()) {
+                                yBytes[dst] = buf.get(idx)
+                            }
+                            dst++
+                        }
+                    }
+                }
+                return RawYFrame(yBytes, w, h)
+            } finally {
+                image.close()
             }
         }
+
+        // Path 2: Fallback direct ByteBuffer Y-plane read
+        val fmt = outputFormat ?: return null
+        val buf = codec.getOutputBuffer(outIdx)?.duplicate() ?: return null
+        val rawW = if (fmt.containsKey(MediaFormat.KEY_WIDTH)) fmt.getInteger(MediaFormat.KEY_WIDTH) else return null
+        val rawH = if (fmt.containsKey(MediaFormat.KEY_HEIGHT)) fmt.getInteger(MediaFormat.KEY_HEIGHT) else return null
+        val stride = if (fmt.containsKey(MediaFormat.KEY_STRIDE)) fmt.getInteger(MediaFormat.KEY_STRIDE) else rawW
+        val left = if (fmt.containsKey("crop-left")) fmt.getInteger("crop-left") else 0
+        val top = if (fmt.containsKey("crop-top")) fmt.getInteger("crop-top") else 0
+        val (w, h) = resolveFormatSize(fmt)
+        if (w <= 0 || h <= 0 || stride <= 0) return null
+
+        val yBytes = ByteArray(w * h)
+        var dst = 0
+        for (row in 0 until h) {
+            val srcPos = (top + row) * stride + left
+            if (srcPos + w > buf.limit()) break
+            buf.position(srcPos)
+            buf.get(yBytes, dst, w)
+            dst += w
+        }
+        return RawYFrame(yBytes, w, h)
     }
 }
