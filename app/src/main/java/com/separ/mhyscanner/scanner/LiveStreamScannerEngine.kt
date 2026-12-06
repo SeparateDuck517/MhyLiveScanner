@@ -281,6 +281,12 @@ class LiveStreamScannerEngine(
             }
         } catch (ce: CancellationException) {
             throw ce
+        } catch (e: Exception) {
+            // Active stop() cancels the OkHttp call and closes the stream, causing IOException("Canceled") / SocketException.
+            // Treat it as a normal exit when running is already false.
+            if (running.get()) {
+                throw e
+            }
         } finally {
             running.set(false)
             activeCall?.cancel()

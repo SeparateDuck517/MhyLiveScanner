@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.util.Log
 import com.separ.mhyscanner.data.AccountStore
 import com.separ.mhyscanner.model.Account
 import com.separ.mhyscanner.model.GameType
@@ -71,6 +72,11 @@ class ScannerController(
     }
 
     fun appendLog(level: LogLevel, message: String) {
+        when (level) {
+            LogLevel.ERROR -> Log.e("MhyScanner", message)
+            LogLevel.WARN -> Log.w("MhyScanner", message)
+            else -> Log.i("MhyScanner", message)
+        }
         val entry = LogEntry(timeFmt.format(Date()), level, message)
         val cur = _logs.value
         _logs.value = (cur + entry).takeLast(120)
@@ -178,7 +184,12 @@ class ScannerController(
                     _state.value = ScannerState.Idle
                 }
             } catch (e: Exception) {
-                failAndStop("监听异常: ${e.message ?: e.javaClass.simpleName}")
+                val cur = _state.value
+                if (cur is ScannerState.PendingConfirm || cur is ScannerState.Success || cur is ScannerState.Idle) {
+                    appendLog(LogLevel.INFO, "直播流已随任务结束关闭")
+                } else {
+                    failAndStop("监听异常: ${e.message ?: e.javaClass.simpleName}")
+                }
             } finally {
                 activeEngine = null
                 _previewBitmap.value = null

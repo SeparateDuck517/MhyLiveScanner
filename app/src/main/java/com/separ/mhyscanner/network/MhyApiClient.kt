@@ -266,7 +266,9 @@ class MhyApiClient(
         val tkPos = passportUrl.indexOf("tk=")
         if (tkPos >= 0) {
             val start = tkPos + 3
-            val end = passportUrl.indexOf('&', start).let { if (it < 0) passportUrl.length else it }
+            val ampEnd = passportUrl.indexOf('&', start)
+            val hashEnd = passportUrl.indexOf('#', start)
+            val end = listOf(ampEnd, hashEnd).filter { it >= 0 }.minOrNull() ?: passportUrl.length
             tk = passportUrl.substring(start, end)
         }
 
