@@ -1,6 +1,6 @@
 # MhyLiveScanner
 
-Android**米哈游官服直播流抢码工具**，采用原生 Kotlin + Jetpack Compose 编写，协议参考自 [DSVVA/MHY_Scanner](https://github.com/DSVVA/MHY_Scanner)。
+Android **米哈游官服直播流抢码工具**，采用原生 Kotlin + Jetpack Compose 编写，协议参考自 [DSVVA/MHY_Scanner](https://github.com/DSVVA/MHY_Scanner)。
 
 ---
 
