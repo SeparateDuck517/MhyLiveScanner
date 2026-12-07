@@ -16,6 +16,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -95,20 +97,24 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           APK="dist/MhyLiveScanner-v${{ steps.meta.outputs.version }}-release.apk"
           SHA=$(awk '{print $1}' "${APK}.sha256")
+          SIZE=$(awk -v b="$(stat -c%s "$APK")" 'BEGIN { printf "%.2f MB", b/1048576 }')
+          PREV_TAG=$(git tag --sort=-v:refname | grep -v "^${TAG}$" | head -n1 || true)
+          if [ -n "$PREV_TAG" ]; then
+            CHANGES=$(git log "${PREV_TAG}..${TAG}" --pretty=format:"- %s" --no-merges)
+          else
+            CHANGES=$(git log -n 10 --pretty=format:"- %s" --no-merges)
+          fi
+          [ -z "$CHANGES" ] && CHANGES="- 常规维护与构建更新"
           NOTES=$(cat <<EOF
           ## MhyLiveScanner ${TAG}
 
-          米哈游官服直播流扫码抢码工具 Android 原生 Kotlin 版（固定签名 Release）。
+          Android 米哈游官服直播流抢码工具。采用固定发布密钥签名，支持直接覆盖安装并保留账号与配置。
 
-          ### 核心功能
-          - 支持 **崩坏3 / 原神 / 星穹铁道 / 绝区零** 官服扫码登录（自动确认 / 手动弹窗二次确认）
-          - 支持 **B 站直播 / 抖音直播 / HTTP-FLV 直链** 取流，支持自定义防风控 Cookie
-          - \`MediaCodec\` YUV420 线性内存直出硬件解码 + ZXing \`Y\` 平面直扫，低延迟低发热
-          - 支持 **0–10000 ms 扫码延迟**实时调整、**收藏直播间**快捷管理与可选低帧率灰度预览
-          - 采用固定发布密钥签名，后续版本可直接覆盖安装保留账号与配置数据
+          ### 更新内容
+          ${CHANGES}
 
           ### 校验信息
-          - 文件：\`$(basename "$APK")\`
+          - 文件：\`$(basename "$APK")\`（\`${SIZE}\`）
           - SHA-256：\`${SHA}\`
           EOF
           )
