@@ -18,74 +18,12 @@ Android**米哈游官服直播流抢码工具**，采用原生 Kotlin + Jetpack 
 
 ---
 
-## 项目结构
-
-```text
-app/src/main/java/com/separ/mhyscanner/
-├── data/
-│   └── AccountStore.kt            # 账号、收藏直播间与配置持久化 (config.json)
-├── model/
-│   └── Models.kt                  # 游戏枚举、直播平台、状态机与数据模型
-├── network/
-│   ├── MhyApiClient.kt            # 米哈游官服扫码/登录/SToken 校验接口
-│   └── LiveStreamResolver.kt      # B 站 / 抖音 / FLV 直链解析
-├── scanner/
-│   ├── FlvDemuxer.kt              # 纯 Kotlin HTTP-FLV 解封装 (AVC/HEVC)
-│   ├── LiveStreamScannerEngine.kt # MediaCodec 线性内存硬件解帧 + 抽帧调度
-│   └── QrCodeScanner.kt           # ZXing Y 平面直扫与可选灰度预览生成
-├── service/
-│   ├── ScannerController.kt       # 抢码状态机、延迟控制与二次确认流程
-│   └── ScannerForegroundService.kt# 前台保活服务与高优先级通知
-└── ui/
-    ├── MainScreen.kt              # 直播抢码主页、收藏栏、实时日志与确认弹窗
-    ├── AccountsScreen.kt          # 多账号管理页
-    ├── AddAccountDialog.kt        # 扫码 / Cookie 添加账号弹窗
-    ├── SettingsScreen.kt          # 扫码频率、延迟、Cookie 与关于页
-    └── Theme.kt                   # Material 3 主题
-```
-
----
-
 ## 使用说明
 
 1. **安装与权限**：要求 **Android 8.0+ (API 26+)**。首次打开请授予**通知权限**，以便前台服务常驻和锁码提醒；若需长时间熄屏后台，建议在系统电池设置中将本应用设为「允许后台运行 / 不优化」。
 2. **添加账号**：切到「账号」页，选择 **米游社扫码** 或 **粘贴包含 `stuid`、`stoken`、`mid` 的 Cookie** 添加官服账号。
 3. **开始监听**：在「直播抢码」页选择平台并填入直播间 RID，按需调整「自动确认登录」「扫码延迟」与「画面预览」，点击 **「开始监听抢码」** 即可。
 4. **防风控建议**：若 B 站或抖音匿名取流遇到风控或清晰度受限，可在「设置」页填入浏览器网页端 Cookie（如 B 站 `SESSDATA=...`、抖音 `ttwid=...`）。
-
----
-
-## 云端编译与固定签名发版
-
-本项目通过 `.github/workflows/build.yml` 使用 GitHub Actions 自动构建已签名的 Release APK：
-
-- **推送至 `main` 分支**：自动编译并上传固定签名的 Release APK 产物（Artifacts）。
-- **推送 `v*` 标签**（如 `v1.0.4`）：自动编译签名 APK，校验签名与 SHA-256，并创建对应的 **GitHub Release** 附件。
-
-### 仓库 Secrets 配置
-
-在仓库 `Settings -> Secrets and variables -> Actions` 中配置以下 4 项即可启用固定签名（使用同一套密钥后，后续版本可直接覆盖安装，保留账号与配置数据）：
-
-| Secret 名称 | 说明 |
-| :--- | :--- |
-| `KEYSTORE_BASE64` | `.jks` / `.keystore` 文件的 Base64 编码字符串 |
-| `KEYSTORE_PASSWORD` | Keystore 密码 |
-| `KEY_ALIAS` | 密钥别名 (`alias`) |
-| `KEY_PASSWORD` | 密钥密码 |
-
-### 本地构建
-
-```bash
-# 未配置签名环境变量时可构建调试包
-gradle assembleDebug
-
-# 配置签名环境变量后构建固定签名 Release 包
-KEYSTORE_FILE=/path/to/mhyscanner.jks \
-KEYSTORE_PASSWORD=... \
-KEY_ALIAS=mhyscanner \
-KEY_PASSWORD=... \
-gradle assembleRelease
-```
 
 ---
 
