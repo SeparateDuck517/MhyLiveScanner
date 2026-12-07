@@ -31,6 +31,7 @@ sealed interface FlvVideoPacket {
  */
 class FlvDemuxer(private val input: InputStream) {
     private val headerBuf = ByteArray(15)
+    private val skipSink = ByteArray(4096)
     private var nalLengthSize = 4
     private var currentCodec: VideoCodecType? = null
 
@@ -69,6 +70,10 @@ class FlvDemuxer(private val input: InputStream) {
             if (tagType != 9) {
                 skipFully(dataSize.toLong())
                 continue
+            }
+
+            if (dataSize > MAX_VIDEO_TAG_SIZE) {
+                throw IllegalStateException("FLV 视频帧体积异常 (${dataSize} B)，已中止读取防止内存溢出")
             }
 
             val payload = ByteArray(dataSize)
@@ -259,10 +264,9 @@ class FlvDemuxer(private val input: InputStream) {
 
     private fun skipFully(bytes: Long) {
         var remaining = bytes
-        val sink = ByteArray(4096)
         while (remaining > 0) {
-            val toRead = minOf(remaining, sink.size.toLong()).toInt()
-            val n = input.read(sink, 0, toRead)
+            val toRead = minOf(remaining, skipSink.size.toLong()).toInt()
+            val n = input.read(skipSink, 0, toRead)
             if (n < 0) throw EOFException("跳过 FLV Tag 时流结束")
             remaining -= n
         }
@@ -284,5 +288,6 @@ class FlvDemuxer(private val input: InputStream) {
 
     companion object {
         private val START_CODE = byteArrayOf(0, 0, 0, 1)
+        private const val MAX_VIDEO_TAG_SIZE = 8 * 1024 * 1024
     }
 }

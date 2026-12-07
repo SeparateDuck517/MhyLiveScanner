@@ -13,8 +13,8 @@ android {
         applicationId = "com.separ.mhyscanner"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.0.4"
+        versionCode = 6
+        versionName = "1.0.5"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -38,7 +38,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             val relSigning = signingConfigs.getByName("release")
             if (relSigning.storeFile?.exists() == true) {
                 signingConfig = relSigning

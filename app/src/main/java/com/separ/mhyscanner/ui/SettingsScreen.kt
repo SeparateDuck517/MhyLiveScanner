@@ -34,6 +34,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.separ.mhyscanner.BuildConfig
 import com.separ.mhyscanner.data.AccountStore
+import com.separ.mhyscanner.network.LiveStreamResolver
 import kotlin.math.roundToInt
 
 @Composable
@@ -185,10 +186,14 @@ fun SettingsScreen(accountStore: AccountStore) {
 
                 Button(
                     onClick = {
+                        val cleanBili = LiveStreamResolver.sanitizeHeaderValue(biliCookie)
+                        val cleanDouyin = LiveStreamResolver.sanitizeHeaderValue(douyinCookie)
+                        biliCookie = cleanBili
+                        douyinCookie = cleanDouyin
                         accountStore.updateSettings {
                             it.copy(
-                                biliCookie = biliCookie.trim(),
-                                douyinCookie = douyinCookie.trim()
+                                biliCookie = cleanBili,
+                                douyinCookie = cleanDouyin
                             )
                         }
                         Toast.makeText(context, "已保存平台 Cookie", Toast.LENGTH_SHORT).show()

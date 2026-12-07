@@ -14,6 +14,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.separ.mhyscanner.MainActivity
 import com.separ.mhyscanner.MhyScannerApp
+import java.util.concurrent.atomic.AtomicBoolean
 
 class ScannerForegroundService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
@@ -22,22 +23,21 @@ class ScannerForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureChannels(this)
-        when (intent?.action) {
+        if (intent == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        when (intent.action) {
             ACTION_STOP -> {
                 (application as MhyScannerApp).scannerController.stopMonitoring()
                 stopSelf()
                 return START_NOT_STICKY
             }
-            ACTION_UPDATE -> {
+            ACTION_START -> {
                 val text = intent.getStringExtra(EXTRA_TEXT) ?: "直播抢码监听中..."
-                val nm = getSystemService(NotificationManager::class.java)
-                nm.notify(NOTIF_ID_ONGOING, buildOngoingNotification(text))
-                return START_STICKY
-            }
-            else -> {
-                val text = intent?.getStringExtra(EXTRA_TEXT) ?: "直播抢码监听中..."
                 acquireWakeLock()
-                val notif = buildOngoingNotification(text)
+                val notif = buildOngoingNotification(this, text)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     startForeground(
                         NOTIF_ID_ONGOING,
@@ -47,12 +47,40 @@ class ScannerForegroundService : Service() {
                 } else {
                     startForeground(NOTIF_ID_ONGOING, notif)
                 }
-                return START_STICKY
+                running.set(true)
+                return START_NOT_STICKY
+            }
+            else -> {
+                stopSelf()
+                return START_NOT_STICKY
             }
         }
     }
 
+    override fun onTimeout(startId: Int) {
+        handleServiceTimeout()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        handleServiceTimeout()
+    }
+
+    private fun handleServiceTimeout() {
+        running.set(false)
+        releaseWakeLock()
+        runCatching {
+            (application as MhyScannerApp).scannerController.stopMonitoring()
+        }
+        notifyAlert(
+            this,
+            "后台监听已达到系统时长上限",
+            "Android 系统限制单次前台数据同步时长，已自动停止监听，请重新启动"
+        )
+        stopSelf()
+    }
+
     override fun onDestroy() {
+        running.set(false)
         releaseWakeLock()
         super.onDestroy()
     }
@@ -73,30 +101,6 @@ class ScannerForegroundService : Service() {
         wakeLock = null
     }
 
-    private fun buildOngoingNotification(contentText: String): Notification {
-        val openIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val stopIntent = PendingIntent.getService(
-            this,
-            1,
-            Intent(this, ScannerForegroundService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        return NotificationCompat.Builder(this, CHANNEL_ONGOING)
-            .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("MHY 直播抢码运行中")
-            .setContentText(contentText)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setContentIntent(openIntent)
-            .addAction(android.R.drawable.ic_media_pause, "停止监听", stopIntent)
-            .build()
-    }
-
     companion object {
         private const val CHANNEL_ONGOING = "mhy_scanner_ongoing"
         private const val CHANNEL_ALERT = "mhy_scanner_alert"
@@ -104,9 +108,34 @@ class ScannerForegroundService : Service() {
         private const val NOTIF_ID_ALERT = 1002
 
         private const val ACTION_START = "com.separ.mhyscanner.action.START"
-        private const val ACTION_UPDATE = "com.separ.mhyscanner.action.UPDATE"
         private const val ACTION_STOP = "com.separ.mhyscanner.action.STOP"
         private const val EXTRA_TEXT = "text"
+
+        private val running = AtomicBoolean(false)
+
+        private fun buildOngoingNotification(context: Context, contentText: String): Notification {
+            val openIntent = PendingIntent.getActivity(
+                context,
+                0,
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val stopIntent = PendingIntent.getService(
+                context,
+                1,
+                Intent(context, ScannerForegroundService::class.java).setAction(ACTION_STOP),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            return NotificationCompat.Builder(context, CHANNEL_ONGOING)
+                .setSmallIcon(android.R.drawable.ic_menu_camera)
+                .setContentTitle("MHY 直播抢码运行中")
+                .setContentText(contentText)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(openIntent)
+                .addAction(android.R.drawable.ic_media_pause, "停止监听", stopIntent)
+                .build()
+        }
 
         fun ensureChannels(context: Context) {
             val nm = context.getSystemService(NotificationManager::class.java)
@@ -139,17 +168,20 @@ class ScannerForegroundService : Service() {
             val intent = Intent(context, ScannerForegroundService::class.java)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_TEXT, text)
-            context.startForegroundService(intent)
+            runCatching { context.startForegroundService(intent) }
         }
 
         fun updateStatus(context: Context, text: String) {
-            val intent = Intent(context, ScannerForegroundService::class.java)
-                .setAction(ACTION_UPDATE)
-                .putExtra(EXTRA_TEXT, text)
-            runCatching { context.startService(intent) }
+            if (!running.get()) return
+            runCatching {
+                ensureChannels(context)
+                context.getSystemService(NotificationManager::class.java)
+                    .notify(NOTIF_ID_ONGOING, buildOngoingNotification(context, text))
+            }
         }
 
         fun stop(context: Context) {
+            running.set(false)
             runCatching { context.stopService(Intent(context, ScannerForegroundService::class.java)) }
         }
 

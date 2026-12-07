@@ -23,10 +23,12 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import com.separ.mhyscanner.model.LivePlatform
 import com.separ.mhyscanner.ui.AccountsScreen
 import com.separ.mhyscanner.ui.HomeMonitorScreen
 import com.separ.mhyscanner.ui.MhyScannerTheme
@@ -61,6 +63,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun MhyScannerRoot(app: MhyScannerApp) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    val initialSettings = app.accountStore.settings.value
+    var selectedPlatform by rememberSaveable { mutableStateOf(initialSettings.lastPlatform) }
+    var roomInput by rememberSaveable { mutableStateOf(initialSettings.lastRoomId) }
     val titles = listOf("MHY 直播抢码", "官服账号管理", "性能与平台设置")
 
     Scaffold(
@@ -95,6 +100,10 @@ private fun MhyScannerRoot(app: MhyScannerApp) {
                 0 -> HomeMonitorScreen(
                     accountStore = app.accountStore,
                     controller = app.scannerController,
+                    selectedPlatform = selectedPlatform,
+                    onPlatformChange = { selectedPlatform = it },
+                    roomInput = roomInput,
+                    onRoomInputChange = { roomInput = it },
                     onGoToAccounts = { selectedTab = 1 }
                 )
                 1 -> AccountsScreen(

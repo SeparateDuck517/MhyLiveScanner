@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
@@ -14,6 +15,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -24,6 +26,7 @@ sealed interface QrLoginPollResult {
     data object Scanned : QrLoginPollResult
     data class Confirmed(val uid: String, val mid: String, val stoken: String) : QrLoginPollResult
     data object Expired : QrLoginPollResult
+    data class TransientError(val message: String) : QrLoginPollResult
 }
 
 data class LoginQrSession(
@@ -115,8 +118,11 @@ class MhyApiClient(
     }
 
     suspend fun getMysNickname(uid: String): String = withContext(Dispatchers.IO) {
+        val url = URL_MYS_USER_INFO.toHttpUrl().newBuilder()
+            .addQueryParameter("uid", uid)
+            .build()
         val req = Request.Builder()
-            .url("$URL_MYS_USER_INFO?uid=$uid")
+            .url(url)
             .get()
             .build()
         runCatching {
@@ -141,6 +147,7 @@ class MhyApiClient(
                 .post("{}".toRequestBody(jsonMediaType))
                 .build()
             httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("获取登录二维码失败 (HTTP ${resp.code})")
                 val text = resp.body?.string().orEmpty()
                 val obj = json.parseToJsonElement(text).jsonObject
                 val retcode = obj["retcode"]?.jsonPrimitive?.intOrNull ?: -1
@@ -148,17 +155,17 @@ class MhyApiClient(
                     val msg = obj["message"]?.jsonPrimitive?.content ?: "retcode=$retcode"
                     error("获取登录二维码失败: $msg")
                 }
-                val data = obj["data"]!!.jsonObject
-                LoginQrSession(
-                    ticket = data["ticket"]!!.jsonPrimitive.content,
-                    url = data["url"]!!.jsonPrimitive.content
-                )
+                val data = obj["data"]?.jsonObject ?: error("登录二维码响应缺少 data")
+                val ticket = data["ticket"]?.jsonPrimitive?.content.orEmpty()
+                val url = data["url"]?.jsonPrimitive?.content.orEmpty()
+                if (ticket.isBlank() || url.isBlank()) error("登录二维码字段不完整")
+                LoginQrSession(ticket = ticket, url = url)
             }
         }
     }
 
     suspend fun queryQrLoginStatus(ticket: String): QrLoginPollResult = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val payload = buildJsonObject { put("ticket", ticket) }.toString()
             val req = Request.Builder()
                 .url(URL_QUERY_QR_STATUS)
@@ -167,8 +174,12 @@ class MhyApiClient(
                 .post(payload.toRequestBody(jsonMediaType))
                 .build()
             httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@use QrLoginPollResult.TransientError("HTTP ${resp.code}")
+                }
                 val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                if (obj["retcode"]?.jsonPrimitive?.intOrNull != 0) {
+                val retcode = obj["retcode"]?.jsonPrimitive?.intOrNull ?: -1
+                if (retcode != 0) {
                     return@use QrLoginPollResult.Expired
                 }
                 val data = obj["data"]?.jsonObject ?: return@use QrLoginPollResult.Expired
@@ -176,16 +187,23 @@ class MhyApiClient(
                     "Created" -> QrLoginPollResult.Created
                     "Scanned" -> QrLoginPollResult.Scanned
                     "Confirmed" -> {
-                        val stoken = data["tokens"]!!.jsonArray[0].jsonObject["token"]!!.jsonPrimitive.content
-                        val userInfo = data["user_info"]!!.jsonObject
-                        val uid = userInfo["aid"]!!.jsonPrimitive.content
-                        val mid = userInfo["mid"]!!.jsonPrimitive.content
-                        QrLoginPollResult.Confirmed(uid = uid, mid = mid, stoken = stoken)
+                        val stoken = data["tokens"]?.jsonArray?.firstOrNull()?.jsonObject
+                            ?.get("token")?.jsonPrimitive?.content.orEmpty()
+                        val userInfo = data["user_info"]?.jsonObject
+                        val uid = userInfo?.get("aid")?.jsonPrimitive?.content.orEmpty()
+                        val mid = userInfo?.get("mid")?.jsonPrimitive?.content.orEmpty()
+                        if (stoken.isBlank() || uid.isBlank() || mid.isBlank()) {
+                            QrLoginPollResult.TransientError("确认响应字段缺失")
+                        } else {
+                            QrLoginPollResult.Confirmed(uid = uid, mid = mid, stoken = stoken)
+                        }
                     }
                     else -> QrLoginPollResult.Expired
                 }
             }
-        }.getOrDefault(QrLoginPollResult.Expired)
+        } catch (e: Exception) {
+            QrLoginPollResult.TransientError(e.message ?: e.javaClass.simpleName)
+        }
     }
 
     suspend fun pandaScanQrCode(gameType: GameType, ticket: String): Result<String> = withContext(Dispatchers.IO) {
@@ -207,6 +225,7 @@ class MhyApiClient(
                 .build()
 
             httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("PandaScan HTTP ${resp.code}")
                 val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
                 val retcode = obj["retcode"]?.jsonPrimitive?.intOrNull ?: -1
                 if (retcode != 0) {
@@ -236,10 +255,19 @@ class MhyApiClient(
         passportUrl: String
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val (tk, tokenType) = extractPassportParams(passportUrl)
+            val (tk, tokenTypes) = extractPassportParams(passportUrl)
             val payload = buildJsonObject {
                 put("ticket", tk)
-                put("token_types", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(tokenType)) })
+                put(
+                    "token_types",
+                    buildJsonArray {
+                        if (tokenTypes.isEmpty()) {
+                            add(JsonPrimitive(""))
+                        } else {
+                            tokenTypes.forEach { add(JsonPrimitive(it)) }
+                        }
+                    }
+                )
             }.toString()
 
             val req = Request.Builder()
@@ -251,6 +279,7 @@ class MhyApiClient(
                 .build()
 
             httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("确认接口 HTTP ${resp.code}")
                 val obj: JsonObject = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
                 val retcode = obj["retcode"]?.jsonPrimitive?.intOrNull ?: -1
                 if (retcode != 0) {
@@ -261,30 +290,42 @@ class MhyApiClient(
         }
     }
 
-    private fun extractPassportParams(passportUrl: String): Pair<String, String> {
+    private fun extractPassportParams(passportUrl: String): Pair<String, List<String>> {
         var tk = ""
-        val tkPos = passportUrl.indexOf("tk=")
-        if (tkPos >= 0) {
-            val start = tkPos + 3
-            val ampEnd = passportUrl.indexOf('&', start)
-            val hashEnd = passportUrl.indexOf('#', start)
-            val end = listOf(ampEnd, hashEnd).filter { it >= 0 }.minOrNull() ?: passportUrl.length
-            tk = passportUrl.substring(start, end)
+        var rawTokenTypes = ""
+
+        runCatching {
+            val uri = Uri.parse(passportUrl)
+            tk = uri.getQueryParameter("tk").orEmpty()
+            rawTokenTypes = uri.getQueryParameter("token_types").orEmpty()
         }
 
-        var tokenTypes = ""
-        val ttPos = passportUrl.indexOf("token_types=")
-        if (ttPos >= 0) {
-            val start = ttPos + 12
-            val hashEnd = passportUrl.indexOf('#', start)
-            val ampEnd = passportUrl.indexOf('&', start)
-            val end = listOf(hashEnd, ampEnd).filter { it >= 0 }.minOrNull() ?: passportUrl.length
-            tokenTypes = passportUrl.substring(start, end)
+        if (tk.isBlank()) {
+            val tkPos = passportUrl.indexOf("tk=")
+            if (tkPos >= 0) {
+                val start = tkPos + 3
+                val end = listOf(passportUrl.indexOf('&', start), passportUrl.indexOf('#', start))
+                    .filter { it >= 0 }.minOrNull() ?: passportUrl.length
+                tk = Uri.decode(passportUrl.substring(start, end))
+            }
+        }
+
+        if (rawTokenTypes.isBlank()) {
+            val ttPos = passportUrl.indexOf("token_types=")
+            if (ttPos >= 0) {
+                val start = ttPos + 12
+                val end = listOf(passportUrl.indexOf('#', start), passportUrl.indexOf('&', start))
+                    .filter { it >= 0 }.minOrNull() ?: passportUrl.length
+                rawTokenTypes = Uri.decode(passportUrl.substring(start, end))
+            }
         }
 
         if (tk.isBlank()) {
             error("无法从 passport_qr_url 提取 tk")
         }
-        return tk to tokenTypes
+        val tokenTypeList = rawTokenTypes.split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        return tk to tokenTypeList
     }
 }

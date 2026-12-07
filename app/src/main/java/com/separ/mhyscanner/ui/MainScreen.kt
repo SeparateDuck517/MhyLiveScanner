@@ -60,6 +60,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,6 +86,10 @@ import com.separ.mhyscanner.service.ScannerController
 fun HomeMonitorScreen(
     accountStore: AccountStore,
     controller: ScannerController,
+    selectedPlatform: LivePlatform,
+    onPlatformChange: (LivePlatform) -> Unit,
+    roomInput: String,
+    onRoomInputChange: (String) -> Unit,
     onGoToAccounts: () -> Unit
 ) {
     val context = LocalContext.current
@@ -96,8 +101,6 @@ fun HomeMonitorScreen(
     val previewBitmap by controller.previewBitmap.collectAsState()
     val logs by controller.logs.collectAsState()
 
-    var selectedPlatform by remember(settings.lastPlatform) { mutableStateOf(settings.lastPlatform) }
-    var roomInput by remember(settings.lastRoomId) { mutableStateOf(settings.lastRoomId) }
     var accountMenuExpanded by remember { mutableStateOf(false) }
 
     var favoriteEditorTarget by remember { mutableStateOf<FavoriteRoom?>(null) }
@@ -188,8 +191,8 @@ fun HomeMonitorScreen(
                                     .fillMaxWidth()
                                     .clickable {
                                         if (!isRunning) {
-                                            selectedPlatform = fav.platform
-                                            roomInput = fav.roomId
+                                            onPlatformChange(fav.platform)
+                                            onRoomInputChange(fav.roomId)
                                             showManageFavoritesDialog = false
                                         }
                                     }
@@ -414,7 +417,7 @@ fun HomeMonitorScreen(
                     LivePlatform.entries.forEach { plat ->
                         FilterChip(
                             selected = selectedPlatform == plat,
-                            onClick = { if (!isRunning) selectedPlatform = plat },
+                            onClick = { if (!isRunning) onPlatformChange(plat) },
                             label = { Text(plat.displayName, fontSize = 13.sp) },
                             enabled = !isRunning
                         )
@@ -423,7 +426,7 @@ fun HomeMonitorScreen(
 
                 OutlinedTextField(
                     value = roomInput,
-                    onValueChange = { roomInput = it },
+                    onValueChange = onRoomInputChange,
                     enabled = !isRunning,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -513,8 +516,8 @@ fun HomeMonitorScreen(
                                     enabled = !isRunning,
                                     onClick = {
                                         if (!isRunning) {
-                                            selectedPlatform = fav.platform
-                                            roomInput = fav.roomId
+                                            onPlatformChange(fav.platform)
+                                            onRoomInputChange(fav.roomId)
                                         }
                                     },
                                     label = {

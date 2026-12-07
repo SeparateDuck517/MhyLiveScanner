@@ -1,8 +1,11 @@
 package com.separ.mhyscanner.ui
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
+import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -136,8 +139,17 @@ fun AccountsScreen(
                                 }
                                 IconButton(onClick = {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("mhy_cookie", acc.toCookieString()))
-                                    Toast.makeText(context, "已复制 Cookie", Toast.LENGTH_SHORT).show()
+                                    val clip = ClipData.newPlainText("mhy_cookie", acc.toCookieString()).apply {
+                                        description.extras = PersistableBundle().apply {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                            } else {
+                                                putBoolean("android.content.extra.IS_SENSITIVE", true)
+                                            }
+                                        }
+                                    }
+                                    cm.setPrimaryClip(clip)
+                                    Toast.makeText(context, "已复制 Cookie（已标记敏感内容）", Toast.LENGTH_SHORT).show()
                                 }) {
                                     Icon(Icons.Default.ContentCopy, contentDescription = "复制 Cookie")
                                 }

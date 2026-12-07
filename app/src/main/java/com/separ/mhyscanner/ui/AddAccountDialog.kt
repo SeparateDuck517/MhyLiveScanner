@@ -86,11 +86,15 @@ fun AddAccountDialog(
         }
         qrStatusText = "请使用另一台设备的米游社 App 扫码，或截图后用本机米游社识别"
 
+        var transientFailCount = 0
         while (isActive && tabIndex == 1) {
             delay(1500L)
             when (val poll = mhyApi.queryQrLoginStatus(session.ticket)) {
-                QrLoginPollResult.Created -> Unit
+                QrLoginPollResult.Created -> {
+                    transientFailCount = 0
+                }
                 QrLoginPollResult.Scanned -> {
+                    transientFailCount = 0
                     qrStatusText = "已扫码，请在米游社 App 上点击确认登录..."
                 }
                 is QrLoginPollResult.Confirmed -> {
@@ -105,6 +109,16 @@ fun AddAccountDialog(
                         )
                     )
                     return@LaunchedEffect
+                }
+                is QrLoginPollResult.TransientError -> {
+                    transientFailCount++
+                    if (transientFailCount >= 3) {
+                        qrStatusText = "网络异常 (${poll.message})，请点击下方刷新重试"
+                        qrExpired = true
+                        return@LaunchedEffect
+                    } else {
+                        qrStatusText = "网络抖动，正在重试 ($transientFailCount/3)..."
+                    }
                 }
                 QrLoginPollResult.Expired -> {
                     qrStatusText = "二维码已过期，点击下方刷新"

@@ -29,12 +29,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import okhttp3.OkHttpClient
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 
 class ScannerController(
     private val context: Context,
@@ -45,7 +45,7 @@ class ScannerController(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val qrLock = Mutex()
-    private val timeFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault())
+    private val timeFmt = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")
 
     private val _state = MutableStateFlow<ScannerState>(ScannerState.Idle)
     val state: StateFlow<ScannerState> = _state.asStateFlow()
@@ -66,7 +66,17 @@ class ScannerController(
     private var activeEngine: LiveStreamScannerEngine? = null
 
     @Volatile
-    private var lastTicket: String? = null
+    private var consumedTicket: String? = null
+
+    @Volatile
+    private var lastFailedTicket: String? = null
+
+    @Volatile
+    private var lastFailedAtMs: Long = 0L
+
+    companion object {
+        private const val FAILED_TICKET_COOLDOWN_MS = 1500L
+    }
 
     fun isRunning(): Boolean {
         return _state.value is ScannerState.Connecting || _state.value is ScannerState.Monitoring
@@ -78,9 +88,8 @@ class ScannerController(
             LogLevel.WARN -> Log.w("MhyScanner", message)
             else -> Log.i("MhyScanner", message)
         }
-        val entry = LogEntry(timeFmt.format(Date()), level, message)
-        val cur = _logs.value
-        _logs.value = (cur + entry).takeLast(120)
+        val entry = LogEntry(LocalTime.now().format(timeFmt), level, message)
+        _logs.update { (it + entry).takeLast(120) }
     }
 
     fun clearLogs() {
@@ -110,7 +119,9 @@ class ScannerController(
             it.copy(lastPlatform = platform, lastRoomId = trimmedRoom)
         }
 
-        lastTicket = null
+        consumedTicket = null
+        lastFailedTicket = null
+        lastFailedAtMs = 0L
         _stats.value = ScanStats()
         _previewBitmap.value = null
         _state.value = ScannerState.Connecting("正在校验账号与解析直播流...")
@@ -199,13 +210,22 @@ class ScannerController(
         }
     }
 
+    private fun shouldSkipTicket(ticket: String): Boolean {
+        if (ticket == consumedTicket) return true
+        if (ticket == lastFailedTicket) {
+            val elapsed = System.currentTimeMillis() - lastFailedAtMs
+            if (elapsed < FAILED_TICKET_COOLDOWN_MS) return true
+        }
+        return false
+    }
+
     private suspend fun handleDecodedQr(rawText: String, account: Account): Boolean {
         val parsed = MhyApiClient.parseGameQrCode(rawText) ?: return false
-        if (parsed.ticket == lastTicket) return false
+        if (shouldSkipTicket(parsed.ticket)) return false
         if (!qrLock.tryLock()) return false
 
         try {
-            if (parsed.ticket == lastTicket) return false
+            if (shouldSkipTicket(parsed.ticket)) return false
             val delayMs = accountStore.settings.value.scanDelayMs.coerceIn(0, 10_000)
             if (delayMs > 0) {
                 appendLog(
@@ -224,13 +244,15 @@ class ScannerController(
             val t0 = System.currentTimeMillis()
             val scanRes = mhyApi.pandaScanQrCode(parsed.gameType, parsed.ticket)
             if (scanRes.isFailure) {
-                appendLog(LogLevel.ERROR, "抢码失败: ${scanRes.exceptionOrNull()?.message}")
-                lastTicket = parsed.ticket
+                val errMsg = scanRes.exceptionOrNull()?.message.orEmpty()
+                appendLog(LogLevel.ERROR, "抢码失败: $errMsg（${FAILED_TICKET_COOLDOWN_MS}ms 后允许重试）")
+                lastFailedTicket = parsed.ticket
+                lastFailedAtMs = System.currentTimeMillis()
                 return false
             }
 
             val passportUrl = scanRes.getOrThrow()
-            lastTicket = parsed.ticket
+            consumedTicket = parsed.ticket
             vibrateNotice()
 
             if (accountStore.settings.value.autoLogin) {
@@ -263,9 +285,10 @@ class ScannerController(
     fun confirmPendingLogin() {
         val current = _state.value as? ScannerState.PendingConfirm ?: return
         val pending = current.pending
+        val nextState = ScannerState.Connecting("正在确认登录 ${pending.gameType.displayName}...")
+        if (!_state.compareAndSet(current, nextState)) return
         scope.launch {
             val t0 = System.currentTimeMillis()
-            _state.value = ScannerState.Connecting("正在确认登录 ${pending.gameType.displayName}...")
             val ok = finishLogin(pending.account, pending.gameType, pending.passportUrl, t0)
             if (!ok) {
                 _state.value = ScannerState.Error("确认登录失败（二维码可能已过期）")
@@ -274,9 +297,9 @@ class ScannerController(
     }
 
     fun cancelPendingLogin() {
-        if (_state.value is ScannerState.PendingConfirm) {
+        val current = _state.value as? ScannerState.PendingConfirm ?: return
+        if (_state.compareAndSet(current, ScannerState.Idle)) {
             appendLog(LogLevel.WARN, "已取消本次登录确认")
-            _state.value = ScannerState.Idle
         }
     }
 

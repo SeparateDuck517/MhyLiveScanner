@@ -77,6 +77,15 @@ class LiveStreamScannerEngine(
 
         var lastPreviewAt = 0L
         var lastPreviewWasOn = false
+        var lastWarnLogAt = 0L
+
+        fun logWarnThrottled(msg: String) {
+            val now = System.currentTimeMillis()
+            if (now - lastWarnLogAt >= 5000L) {
+                lastWarnLogAt = now
+                onLog(LogLevel.WARN, msg)
+            }
+        }
 
         try {
             // 1. Periodic stats emitter
@@ -169,6 +178,8 @@ class LiveStreamScannerEngine(
                 val bufferInfo = MediaCodec.BufferInfo()
                 var waitingForKeyFrame = true
                 var activeCodecType: VideoCodecType? = null
+                var activeCsd0: ByteArray? = null
+                var activeCsd1: ByteArray? = null
                 var outputFormat: MediaFormat? = null
                 var lastExtractTimeNs = 0L
 
@@ -199,6 +210,8 @@ class LiveStreamScannerEngine(
                     mc.start()
                     codec = mc
                     activeCodecType = cfg.codec
+                    activeCsd0 = cfg.csd0.copyOf()
+                    activeCsd1 = cfg.csd1?.copyOf()
                     currentCodecLabel.set(cfg.codec.label)
                     waitingForKeyFrame = true
                     onLog(LogLevel.INFO, "硬件解码器就绪: ${cfg.codec.label} (YUV420 线性内存直出)")
@@ -224,7 +237,8 @@ class LiveStreamScannerEngine(
                                             }
                                         }
                                     }
-                                } catch (_: Exception) {
+                                } catch (e: Exception) {
+                                    logWarnThrottled("提取解码帧异常: ${e.message ?: e.javaClass.simpleName}")
                                 } finally {
                                     mc.releaseOutputBuffer(outIdx, false)
                                 }
@@ -247,7 +261,14 @@ class LiveStreamScannerEngine(
                     val pkt = demuxer.nextVideoPacket() ?: break
                     when (pkt) {
                         is FlvVideoPacket.CodecConfig -> {
-                            if (codec == null || activeCodecType != pkt.codec) {
+                            val changed = codec == null ||
+                                activeCodecType != pkt.codec ||
+                                !activeCsd0.contentEquals(pkt.csd0) ||
+                                !activeCsd1.contentEquals(pkt.csd1)
+                            if (changed) {
+                                if (codec != null) {
+                                    onLog(LogLevel.INFO, "检测到视频编码参数变更，重建硬件解码器...")
+                                }
                                 initDecoder(pkt)
                             }
                         }
@@ -270,6 +291,7 @@ class LiveStreamScannerEngine(
                                     val flags = if (pkt.isKeyFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                                     mc.queueInputBuffer(inIdx, 0, pkt.annexBData.size, pkt.ptsUs, flags)
                                 } else {
+                                    logWarnThrottled("输入帧 (${pkt.annexBData.size}B) 超出解码器缓冲区容量 (${inBuf?.capacity() ?: 0}B)，已跳过")
                                     mc.queueInputBuffer(inIdx, 0, 0, pkt.ptsUs, 0)
                                 }
                             }

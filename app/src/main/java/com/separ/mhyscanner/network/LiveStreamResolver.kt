@@ -31,6 +31,21 @@ class LiveStreamResolver(private val httpClient: OkHttpClient) {
     companion object {
         private const val DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+        fun sanitizeHeaderValue(raw: String): String {
+            return raw.replace("\r", "")
+                .replace("\n", "")
+                .filter { ch -> ch == '\t' || (ch.code in 0x20..0x7E) }
+                .trim()
+        }
+
+        private fun extractRoomDigits(raw: String): String? {
+            val trimmed = raw.trim()
+            if (trimmed.all { it.isDigit() } && trimmed.isNotEmpty()) return trimmed
+            val match = Regex("""(?:live\.bilibili\.com/|live\.douyin\.com/|/|^)(\d{2,20})(?:[/?#]|$)""")
+                .find(trimmed)
+            return match?.groupValues?.getOrNull(1)
+        }
     }
 
     suspend fun resolve(
@@ -44,8 +59,16 @@ class LiveStreamResolver(private val httpClient: OkHttpClient) {
             return@withContext StreamResolveResult.Error("请输入直播间 RID 或 FLV 链接")
         }
         when (platform) {
-            LivePlatform.BILIBILI -> resolveBilibili(input, biliCookie.trim())
-            LivePlatform.DOUYIN -> resolveDouyin(input, douyinCookie.trim())
+            LivePlatform.BILIBILI -> {
+                val rid = extractRoomDigits(input)
+                    ?: return@withContext StreamResolveResult.Error("无效的 B 站直播间 RID（请输入纯数字或直播间链接）")
+                resolveBilibili(rid, sanitizeHeaderValue(biliCookie))
+            }
+            LivePlatform.DOUYIN -> {
+                val rid = extractRoomDigits(input)
+                    ?: return@withContext StreamResolveResult.Error("无效的抖音直播间 RID（请输入网址末尾纯数字或直播间链接）")
+                resolveDouyin(rid, sanitizeHeaderValue(douyinCookie))
+            }
             LivePlatform.DIRECT_FLV -> {
                 if (!input.startsWith("http://", true) && !input.startsWith("https://", true)) {
                     StreamResolveResult.Error("FLV 直链必须以 http:// 或 https:// 开头")
@@ -62,8 +85,13 @@ class LiveStreamResolver(private val httpClient: OkHttpClient) {
 
     private fun resolveBilibili(roomId: String, customCookie: String): StreamResolveResult {
         return try {
+            val initUrl = "https://api.live.bilibili.com/room/v1/Room/room_init"
+                .toHttpUrl()
+                .newBuilder()
+                .addQueryParameter("id", roomId)
+                .build()
             val initReqBuilder = Request.Builder()
-                .url("https://api.live.bilibili.com/room/v1/Room/room_init?id=$roomId")
+                .url(initUrl)
                 .header("User-Agent", DESKTOP_UA)
                 .header("Referer", "https://live.bilibili.com/")
             if (customCookie.isNotEmpty()) {
@@ -81,7 +109,8 @@ class LiveStreamResolver(private val httpClient: OkHttpClient) {
                     val msg = root["message"]?.jsonPrimitive?.content ?: "code=$code"
                     return StreamResolveResult.Error("B 站房间查询失败: $msg")
                 }
-                val data = root["data"]!!.jsonObject
+                val data = root["data"]?.jsonObject
+                    ?: return StreamResolveResult.Error("B 站房间响应缺少 data")
                 val liveStatus = data["live_status"]?.jsonPrimitive?.intOrNull ?: 0
                 if (liveStatus != 1) return StreamResolveResult.NotLive("B 站直播间 $roomId 当前未开播")
                 data["room_id"]?.jsonPrimitive?.content ?: roomId
@@ -188,7 +217,8 @@ class LiveStreamResolver(private val httpClient: OkHttpClient) {
             httpClient.newCall(req).execute().use { resp ->
                 val cookies = resp.headers("Set-Cookie")
                     .mapNotNull { it.substringBefore(';').trim().takeIf { kv -> kv.contains('=') } }
-                if (cookies.isEmpty()) "enter_pc_once=1" else (cookies + "enter_pc_once=1").joinToString("; ")
+                val raw = if (cookies.isEmpty()) "enter_pc_once=1" else (cookies + "enter_pc_once=1").joinToString("; ")
+                sanitizeHeaderValue(raw)
             }
         }.getOrDefault("enter_pc_once=1")
     }
@@ -196,10 +226,20 @@ class LiveStreamResolver(private val httpClient: OkHttpClient) {
     private fun resolveDouyin(roomId: String, customCookie: String): StreamResolveResult {
         return try {
             val cookie = customCookie.ifEmpty { fetchFreshDouyinCookie(roomId) }
-            val apiUrl = "https://live.douyin.com/webcast/room/web/enter/" +
-                "?aid=6383&app_name=douyin_web&live_id=1&device_platform=web" +
-                "&browser_language=zh-CN&browser_platform=Win32&browser_name=Edge" +
-                "&browser_version=139.0.0.0&is_need_double_stream=false&web_rid=$roomId"
+            val apiUrl = "https://live.douyin.com/webcast/room/web/enter/"
+                .toHttpUrl()
+                .newBuilder()
+                .addQueryParameter("aid", "6383")
+                .addQueryParameter("app_name", "douyin_web")
+                .addQueryParameter("live_id", "1")
+                .addQueryParameter("device_platform", "web")
+                .addQueryParameter("browser_language", "zh-CN")
+                .addQueryParameter("browser_platform", "Win32")
+                .addQueryParameter("browser_name", "Edge")
+                .addQueryParameter("browser_version", "139.0.0.0")
+                .addQueryParameter("is_need_double_stream", "false")
+                .addQueryParameter("web_rid", roomId)
+                .build()
 
             val req = Request.Builder()
                 .url(apiUrl)
