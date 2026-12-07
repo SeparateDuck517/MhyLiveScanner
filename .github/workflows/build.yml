@@ -1,9 +1,13 @@
-name: Build Android APK
+name: Build & Release Android APK
 
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -24,12 +28,95 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+      - name: Resolve version metadata
+        id: meta
+        run: |
+          VER=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "Detected versionName=${VER}"
 
-      - name: Upload Debug APK
+      - name: Decode release keystore
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "${GITHUB_WORKSPACE}/release.jks"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Release keystore decoded."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "KEYSTORE_BASE64 secret not set; falling back to debug build."
+          fi
+
+      - name: Build signed Release APK
+        if: steps.signing.outputs.signed == 'true'
+        env:
+          KEYSTORE_FILE: ${{ github.workspace }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          gradle assembleRelease --stacktrace
+          SRC="app/build/outputs/apk/release/app-release.apk"
+          DST="dist/MhyLiveScanner-v${{ steps.meta.outputs.version }}-release.apk"
+          mkdir -p dist
+          cp "$SRC" "$DST"
+          APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner | sort -V | tail -n1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$DST"
+          fi
+          sha256sum "$DST" > "${DST}.sha256"
+          cat "${DST}.sha256"
+
+      - name: Build Debug APK (fallback when unsigned)
+        if: steps.signing.outputs.signed != 'true'
+        run: |
+          gradle assembleDebug --stacktrace
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/MhyLiveScanner-v${{ steps.meta.outputs.version }}-debug.apk"
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${GITHUB_WORKSPACE}/release.jks"
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MhyLiveScanner-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          retention-days: 14
+          name: MhyLiveScanner-v${{ steps.meta.outputs.version }}-apk
+          path: dist/*
+          retention-days: 30
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v') && steps.signing.outputs.signed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          APK="dist/MhyLiveScanner-v${{ steps.meta.outputs.version }}-release.apk"
+          SHA=$(awk '{print $1}' "${APK}.sha256")
+          NOTES=$(cat <<EOF
+          ## MhyLiveScanner ${TAG}
+
+          米哈游官服直播流扫码抢码工具 Android 原生 Kotlin 版（固定签名 Release）。
+
+          ### 核心功能
+          - 支持 **崩坏3 / 原神 / 星穹铁道 / 绝区零** 官服扫码登录（自动确认 / 手动弹窗二次确认）
+          - 支持 **B 站直播 / 抖音直播 / HTTP-FLV 直链** 取流，支持自定义防风控 Cookie
+          - \`MediaCodec\` YUV420 线性内存直出硬件解码 + ZXing \`Y\` 平面直扫，低延迟低发热
+          - 支持 **0–10000 ms 扫码延迟**实时调整、**收藏直播间**快捷管理与可选低帧率灰度预览
+          - 采用固定发布密钥签名，后续版本可直接覆盖安装保留账号与配置数据
+
+          ### 校验信息
+          - 文件：\`$(basename "$APK")\`
+          - SHA-256：\`${SHA}\`
+          EOF
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" "${APK}.sha256" --clobber
+            gh release edit "$TAG" --title "MhyLiveScanner ${TAG}" --notes "$NOTES"
+          else
+            gh release create "$TAG" "$APK" "${APK}.sha256" \
+              --title "MhyLiveScanner ${TAG}" \
+              --notes "$NOTES"
+          fi
