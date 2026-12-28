@@ -36,6 +36,13 @@ jobs:
           VER=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
           echo "Detected versionName=${VER}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]] && [[ "${GITHUB_REF_NAME}" != "v${VER}" ]]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match app/build.gradle.kts versionName=v${VER}"
+            exit 1
+          fi
+
+      - name: Run unit tests
+        run: gradle testDebugUnitTest --stacktrace
 
       - name: Decode release keystore
         id: signing

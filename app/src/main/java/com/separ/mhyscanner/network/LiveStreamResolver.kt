@@ -40,7 +40,7 @@ class LiveStreamResolver(private val httpClient: OkHttpClient) {
                 .trim()
         }
 
-        private fun extractRoomDigits(raw: String): String? {
+        internal fun extractRoomDigits(raw: String): String? {
             val trimmed = raw.trim()
             if (trimmed.all { it.isDigit() } && trimmed.isNotEmpty()) return trimmed
             val match = Regex("""(?:live\.bilibili\.com/|live\.douyin\.com/|/|^)(\d{2,20})(?:[/?#]|$)""")

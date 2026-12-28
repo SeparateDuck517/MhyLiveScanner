@@ -11,6 +11,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -20,6 +21,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedInputStream
 import java.nio.ByteBuffer
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -62,7 +64,22 @@ class LiveStreamScannerEngine(
         headers: Map<String, String>
     ) {
         running.set(true)
-        val frameChannel = Channel<RawYFrame>(capacity = Channel.CONFLATED)
+        val yBufferPool = ArrayBlockingQueue<ByteArray>(3)
+        fun acquireYBuffer(size: Int): ByteArray {
+            while (true) {
+                val pooled = yBufferPool.poll() ?: return ByteArray(size)
+                if (pooled.size == size) return pooled
+            }
+        }
+        fun recycleYBuffer(buf: ByteArray) {
+            yBufferPool.offer(buf)
+        }
+
+        val frameChannel = Channel<RawYFrame>(
+            capacity = 1,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+            onUndeliveredElement = { dropped -> recycleYBuffer(dropped.yBytes) }
+        )
         val decodedCount = AtomicInteger(0)
         val scannedCount = AtomicInteger(0)
         val totalScanned = AtomicLong(0)
@@ -113,46 +130,50 @@ class LiveStreamScannerEngine(
             scanJob = scope.launch(Dispatchers.Default) {
                 val qrScanner = QrCodeScanner()
                 for (frame in frameChannel) {
-                    if (!running.get()) break
+                    try {
+                        if (!running.get()) break
 
-                    val t0 = System.nanoTime()
-                    val text = qrScanner.decodeYPlane(
-                        frame.yBytes,
-                        frame.width,
-                        frame.height,
-                        tryHarderProvider()
-                    )
-                    val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
-                    lastScanMs.set(elapsedMs)
-                    scannedCount.incrementAndGet()
-                    totalScanned.incrementAndGet()
+                        val t0 = System.nanoTime()
+                        val text = qrScanner.decodeYPlane(
+                            frame.yBytes,
+                            frame.width,
+                            frame.height,
+                            tryHarderProvider()
+                        )
+                        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+                        lastScanMs.set(elapsedMs)
+                        scannedCount.incrementAndGet()
+                        totalScanned.incrementAndGet()
 
-                    if (!text.isNullOrEmpty()) {
-                        val shouldStop = onQrDetected(text)
-                        if (shouldStop) {
-                            stop()
-                            break
+                        if (!text.isNullOrEmpty()) {
+                            val shouldStop = onQrDetected(text)
+                            if (shouldStop) {
+                                stop()
+                                break
+                            }
                         }
-                    }
 
-                    // Optional preview bitmap generation (~2 FPS only when enabled)
-                    val previewOn = previewEnabledProvider()
-                    if (previewOn) {
-                        lastPreviewWasOn = true
-                        val nowMs = System.currentTimeMillis()
-                        if (nowMs - lastPreviewAt >= 500L) {
-                            lastPreviewAt = nowMs
-                            val bmp = QrCodeScanner.yPlaneToPreviewBitmap(
-                                frame.yBytes,
-                                frame.width,
-                                frame.height,
-                                maxWidth = 480
-                            )
-                            onPreviewFrame(bmp)
+                        // Optional preview bitmap generation (~2 FPS only when enabled)
+                        val previewOn = previewEnabledProvider()
+                        if (previewOn) {
+                            lastPreviewWasOn = true
+                            val nowMs = System.currentTimeMillis()
+                            if (nowMs - lastPreviewAt >= 500L) {
+                                lastPreviewAt = nowMs
+                                val bmp = QrCodeScanner.yPlaneToPreviewBitmap(
+                                    frame.yBytes,
+                                    frame.width,
+                                    frame.height,
+                                    maxWidth = 480
+                                )
+                                onPreviewFrame(bmp)
+                            }
+                        } else if (lastPreviewWasOn) {
+                            lastPreviewWasOn = false
+                            onPreviewFrame(null)
                         }
-                    } else if (lastPreviewWasOn) {
-                        lastPreviewWasOn = false
-                        onPreviewFrame(null)
+                    } finally {
+                        recycleYBuffer(frame.yBytes)
                     }
                 }
             }
@@ -230,10 +251,12 @@ class LiveStreamScannerEngine(
                                         val nowNs = System.nanoTime()
                                         if (nowNs - lastExtractTimeNs >= minIntervalNs) {
                                             lastExtractTimeNs = nowNs
-                                            val frame = extractYFrame(mc, outIdx, outputFormat)
+                                            val frame = extractYFrame(mc, outIdx, outputFormat, ::acquireYBuffer)
                                             if (frame != null) {
                                                 currentResolution.set("${frame.width}x${frame.height}")
-                                                frameChannel.trySend(frame)
+                                                if (frameChannel.trySend(frame).isFailure) {
+                                                    recycleYBuffer(frame.yBytes)
+                                                }
                                             }
                                         }
                                     }
@@ -345,7 +368,8 @@ class LiveStreamScannerEngine(
     private fun extractYFrame(
         codec: MediaCodec,
         outIdx: Int,
-        outputFormat: MediaFormat?
+        outputFormat: MediaFormat?,
+        bufferProvider: (Int) -> ByteArray
     ): RawYFrame? {
         // Path 1: Standard linear YUV Image from MediaCodec
         val image = runCatching { codec.getOutputImage(outIdx) }.getOrNull()
@@ -362,7 +386,7 @@ class LiveStreamScannerEngine(
                 val buf = yPlane.buffer.duplicate()
                 val rowStride = yPlane.rowStride
                 val pixelStride = yPlane.pixelStride
-                val yBytes = ByteArray(w * h)
+                val yBytes = bufferProvider(w * h)
 
                 if (pixelStride == 1) {
                     if (left == 0 && top == 0 && rowStride == w && buf.remaining() >= w * h) {
@@ -408,7 +432,7 @@ class LiveStreamScannerEngine(
         val (w, h) = resolveFormatSize(fmt)
         if (w <= 0 || h <= 0 || stride <= 0) return null
 
-        val yBytes = ByteArray(w * h)
+        val yBytes = bufferProvider(w * h)
         var dst = 0
         for (row in 0 until h) {
             val srcPos = (top + row) * stride + left

@@ -45,6 +45,7 @@ fun SettingsScreen(accountStore: AccountStore) {
     var biliCookie by remember(settings.biliCookie) { mutableStateOf(settings.biliCookie) }
     var douyinCookie by remember(settings.douyinCookie) { mutableStateOf(settings.douyinCookie) }
     var delayInput by remember(settings.scanDelayMs) { mutableStateOf(settings.scanDelayMs.toString()) }
+    var sliderFps by remember(settings.maxScanFps) { mutableStateOf(settings.maxScanFps.toFloat()) }
 
     Column(
         modifier = Modifier
@@ -94,16 +95,19 @@ fun SettingsScreen(accountStore: AccountStore) {
                     ) {
                         Text("最大扫码频率", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "${settings.maxScanFps} FPS",
+                            "${sliderFps.roundToInt()} FPS",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
                     Slider(
-                        value = settings.maxScanFps.toFloat(),
-                        onValueChange = { v ->
-                            accountStore.updateSettings { it.copy(maxScanFps = v.roundToInt().coerceIn(2, 20)) }
+                        value = sliderFps,
+                        onValueChange = { v -> sliderFps = v },
+                        onValueChangeFinished = {
+                            accountStore.updateSettings {
+                                it.copy(maxScanFps = sliderFps.roundToInt().coerceIn(2, 20))
+                            }
                         },
                         valueRange = 2f..20f,
                         steps = 17

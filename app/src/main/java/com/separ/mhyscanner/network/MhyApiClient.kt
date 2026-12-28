@@ -1,6 +1,5 @@
 package com.separ.mhyscanner.network
 
-import android.net.Uri
 import com.separ.mhyscanner.model.Account
 import com.separ.mhyscanner.model.GameType
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +19,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.URI
+import java.net.URLDecoder
 
 sealed interface QrLoginPollResult {
     data object Created : QrLoginPollResult
@@ -57,16 +58,30 @@ class MhyApiClient(
         private const val URL_CONFIRM_QR_LOGIN = "https://passport-api.mihoyo.com/account/ma-cn-passport/app/confirmQRLogin"
         private const val URL_MYS_USER_INFO = "https://bbs-api.miyoushe.com/user/api/getUserFullInfo"
 
+        private fun parseQueryMap(urlStr: String): Map<String, String> {
+            val rawQuery = runCatching { URI(urlStr).rawQuery }.getOrNull() ?: return emptyMap()
+            val result = mutableMapOf<String, String>()
+            rawQuery.split('&').forEach { pair ->
+                val idx = pair.indexOf('=')
+                if (idx > 0) {
+                    val key = runCatching { URLDecoder.decode(pair.substring(0, idx), "UTF-8") }.getOrDefault(pair.substring(0, idx))
+                    val value = runCatching { URLDecoder.decode(pair.substring(idx + 1), "UTF-8") }.getOrDefault(pair.substring(idx + 1))
+                    if (key.isNotEmpty()) result[key] = value
+                }
+            }
+            return result
+        }
+
         fun parseGameQrCode(qrText: String): ParsedGameQr? {
             if (qrText.length < 40) return null
 
             // 1. Structured URL query parsing (resilient against param reordering)
             try {
-                val uri = Uri.parse(qrText)
-                val ticket = uri.getQueryParameter("ticket")
+                val query = parseQueryMap(qrText)
+                val ticket = query["ticket"]
                 if (!ticket.isNullOrBlank()) {
-                    val byBiz = uri.getQueryParameter("biz_key")?.let { GameType.fromBizKey(it) }
-                    val byAppId = uri.getQueryParameter("app_id")?.toIntOrNull()?.let { GameType.fromAppId(it) }
+                    val byBiz = query["biz_key"]?.let { GameType.fromBizKey(it) }
+                    val byAppId = query["app_id"]?.toIntOrNull()?.let { GameType.fromAppId(it) }
                     val game = byBiz ?: byAppId
                     if (game != null) {
                         return ParsedGameQr(gameType = game, ticket = ticket)
@@ -86,6 +101,42 @@ class MhyApiClient(
             }
 
             return null
+        }
+
+        internal fun extractPassportParams(passportUrl: String): Pair<String, List<String>> {
+            val query = parseQueryMap(passportUrl)
+            var tk = query["tk"].orEmpty()
+            var rawTokenTypes = query["token_types"].orEmpty()
+
+            if (tk.isBlank()) {
+                val tkPos = passportUrl.indexOf("tk=")
+                if (tkPos >= 0) {
+                    val start = tkPos + 3
+                    val end = listOf(passportUrl.indexOf('&', start), passportUrl.indexOf('#', start))
+                        .filter { it >= 0 }.minOrNull() ?: passportUrl.length
+                    tk = runCatching { URLDecoder.decode(passportUrl.substring(start, end), "UTF-8") }
+                        .getOrDefault(passportUrl.substring(start, end))
+                }
+            }
+
+            if (rawTokenTypes.isBlank()) {
+                val ttPos = passportUrl.indexOf("token_types=")
+                if (ttPos >= 0) {
+                    val start = ttPos + 12
+                    val end = listOf(passportUrl.indexOf('#', start), passportUrl.indexOf('&', start))
+                        .filter { it >= 0 }.minOrNull() ?: passportUrl.length
+                    rawTokenTypes = runCatching { URLDecoder.decode(passportUrl.substring(start, end), "UTF-8") }
+                        .getOrDefault(passportUrl.substring(start, end))
+                }
+            }
+
+            if (tk.isBlank()) {
+                error("无法从 passport_qr_url 提取 tk")
+            }
+            val tokenTypeList = rawTokenTypes.split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            return tk to tokenTypeList
         }
     }
 
@@ -288,44 +339,5 @@ class MhyApiClient(
                 }
             }
         }
-    }
-
-    private fun extractPassportParams(passportUrl: String): Pair<String, List<String>> {
-        var tk = ""
-        var rawTokenTypes = ""
-
-        runCatching {
-            val uri = Uri.parse(passportUrl)
-            tk = uri.getQueryParameter("tk").orEmpty()
-            rawTokenTypes = uri.getQueryParameter("token_types").orEmpty()
-        }
-
-        if (tk.isBlank()) {
-            val tkPos = passportUrl.indexOf("tk=")
-            if (tkPos >= 0) {
-                val start = tkPos + 3
-                val end = listOf(passportUrl.indexOf('&', start), passportUrl.indexOf('#', start))
-                    .filter { it >= 0 }.minOrNull() ?: passportUrl.length
-                tk = Uri.decode(passportUrl.substring(start, end))
-            }
-        }
-
-        if (rawTokenTypes.isBlank()) {
-            val ttPos = passportUrl.indexOf("token_types=")
-            if (ttPos >= 0) {
-                val start = ttPos + 12
-                val end = listOf(passportUrl.indexOf('#', start), passportUrl.indexOf('&', start))
-                    .filter { it >= 0 }.minOrNull() ?: passportUrl.length
-                rawTokenTypes = Uri.decode(passportUrl.substring(start, end))
-            }
-        }
-
-        if (tk.isBlank()) {
-            error("无法从 passport_qr_url 提取 tk")
-        }
-        val tokenTypeList = rawTokenTypes.split(',')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-        return tk to tokenTypeList
     }
 }

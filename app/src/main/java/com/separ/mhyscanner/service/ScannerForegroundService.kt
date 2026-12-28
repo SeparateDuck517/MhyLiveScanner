@@ -90,7 +90,7 @@ class ScannerForegroundService : Service() {
         val pm = getSystemService(PowerManager::class.java)
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MhyLiveScanner::StreamMonitor").apply {
             setReferenceCounted(false)
-            acquire(3 * 60 * 60 * 1000L)
+            acquire(6 * 60 * 60 * 1000L)
         }
     }
 
