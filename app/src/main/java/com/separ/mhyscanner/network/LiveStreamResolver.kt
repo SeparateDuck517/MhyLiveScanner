@@ -10,6 +10,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -70,11 +71,12 @@ class LiveStreamResolver(private val httpClient: OkHttpClient) {
                 resolveDouyin(rid, sanitizeHeaderValue(douyinCookie))
             }
             LivePlatform.DIRECT_FLV -> {
-                if (!input.startsWith("http://", true) && !input.startsWith("https://", true)) {
-                    StreamResolveResult.Error("FLV 直链必须以 http:// 或 https:// 开头")
+                val parsedUrl = input.toHttpUrlOrNull()
+                if (parsedUrl == null || (parsedUrl.scheme != "http" && parsedUrl.scheme != "https")) {
+                    StreamResolveResult.Error("FLV 直链格式无效，请输入合法的 http:// 或 https:// 链接（不含空格）")
                 } else {
                     StreamResolveResult.Success(
-                        streamUrl = input,
+                        streamUrl = parsedUrl.toString(),
                         headers = mapOf("User-Agent" to DESKTOP_UA),
                         detail = "自定义 FLV 直链"
                     )
@@ -298,7 +300,7 @@ class LiveStreamResolver(private val httpClient: OkHttpClient) {
                 val flv = dataObj[quality]?.jsonObject
                     ?.get("main")?.jsonObject
                     ?.get("flv")?.jsonPrimitive?.content
-                if (!flv.isNullOrBlank()) return flv
+                if (!flv.isNullOrBlank() && flv.toHttpUrlOrNull() != null) return flv
             }
             return null
         }
@@ -315,7 +317,7 @@ class LiveStreamResolver(private val httpClient: OkHttpClient) {
             ?.let { return it }
 
         streamUrl["flv_pull_url"]?.jsonObject?.values?.firstOrNull()?.jsonPrimitive?.content
-            ?.takeIf { it.isNotBlank() }
+            ?.takeIf { it.isNotBlank() && it.toHttpUrlOrNull() != null }
             ?.let { return it }
 
         return null

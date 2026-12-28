@@ -291,9 +291,15 @@ class LiveStreamScannerEngine(
                                     val flags = if (pkt.isKeyFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                                     mc.queueInputBuffer(inIdx, 0, pkt.annexBData.size, pkt.ptsUs, flags)
                                 } else {
-                                    logWarnThrottled("输入帧 (${pkt.annexBData.size}B) 超出解码器缓冲区容量 (${inBuf?.capacity() ?: 0}B)，已跳过")
-                                    mc.queueInputBuffer(inIdx, 0, 0, pkt.ptsUs, 0)
+                                    logWarnThrottled("输入帧 (${pkt.annexBData.size}B) 超出解码器缓冲区容量 (${inBuf?.capacity() ?: 0}B)，已重置并等待下一个关键帧")
+                                    runCatching { mc.flush() }
+                                    waitingForKeyFrame = true
+                                    continue
                                 }
+                            } else {
+                                logWarnThrottled("解码器输入队列繁忙，已跳过当前帧并等待下一个关键帧以防花屏")
+                                waitingForKeyFrame = true
+                                continue
                             }
 
                             drainOutput(mc)

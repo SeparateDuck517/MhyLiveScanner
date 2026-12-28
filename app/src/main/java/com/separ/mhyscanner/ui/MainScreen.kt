@@ -117,6 +117,7 @@ fun HomeMonitorScreen(
         accounts.firstOrNull { it.uid == settings.selectedAccountUid } ?: accounts.firstOrNull()
     }
     val isRunning = state is ScannerState.Connecting || state is ScannerState.Monitoring
+    val isConfirming = state is ScannerState.Confirming
 
     // Add / edit favorite room dialog
     favoriteEditorTarget?.let { target ->
@@ -621,6 +622,7 @@ fun HomeMonitorScreen(
 
                 // Start / Stop primary action button
                 Button(
+                    enabled = !isConfirming,
                     onClick = {
                         if (isRunning) {
                             controller.stopMonitoring()
@@ -646,6 +648,7 @@ fun HomeMonitorScreen(
                         text = when (state) {
                             is ScannerState.Connecting -> "连接中（点击取消）"
                             is ScannerState.Monitoring -> "停止监听直播间"
+                            is ScannerState.Confirming -> "正在确认登录..."
                             else -> "开始监听抢码"
                         },
                         fontWeight = FontWeight.SemiBold
@@ -695,7 +698,8 @@ fun HomeMonitorScreen(
                 }
                 Spacer(Modifier.height(4.dp))
                 val listState = rememberLazyListState()
-                LaunchedEffect(logs.size) {
+                val latestLogId = logs.lastOrNull()?.id
+                LaunchedEffect(latestLogId) {
                     if (logs.isNotEmpty()) {
                         listState.animateScrollToItem(logs.lastIndex)
                     }
@@ -715,7 +719,7 @@ fun HomeMonitorScreen(
                             .heightIn(min = 90.dp, max = 210.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        items(logs) { entry ->
+                        items(logs, key = { it.id }) { entry ->
                             val color = when (entry.level) {
                                 LogLevel.SUCCESS -> Color(0xFF2E7D32)
                                 LogLevel.WARN -> Color(0xFFEF6C00)
@@ -763,6 +767,11 @@ private fun StatusBannerCard(
             MaterialTheme.colorScheme.tertiaryContainer,
             "已锁定 ${state.pending.gameType.displayName} 二维码",
             "等待你确认使用 [${state.pending.account.nickname}] 登录"
+        )
+        is ScannerState.Confirming -> Triple(
+            MaterialTheme.colorScheme.secondaryContainer,
+            "确认登录中",
+            state.message
         )
         is ScannerState.Success -> Triple(
             Color(0xFF1B5E20).copy(alpha = 0.16f),

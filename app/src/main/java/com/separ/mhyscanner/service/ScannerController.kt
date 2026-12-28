@@ -35,6 +35,7 @@ import kotlinx.coroutines.sync.Mutex
 import okhttp3.OkHttpClient
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicLong
 
 class ScannerController(
     private val context: Context,
@@ -46,6 +47,7 @@ class ScannerController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val qrLock = Mutex()
     private val timeFmt = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")
+    private val logIdGen = AtomicLong(0L)
 
     private val _state = MutableStateFlow<ScannerState>(ScannerState.Idle)
     val state: StateFlow<ScannerState> = _state.asStateFlow()
@@ -63,6 +65,9 @@ class ScannerController(
     private var monitorJob: Job? = null
 
     @Volatile
+    private var confirmJob: Job? = null
+
+    @Volatile
     private var activeEngine: LiveStreamScannerEngine? = null
 
     @Volatile
@@ -76,6 +81,9 @@ class ScannerController(
 
     companion object {
         private const val FAILED_TICKET_COOLDOWN_MS = 1500L
+        private const val MAX_RECONNECT_ATTEMPTS = 5
+        private const val STABLE_RUN_RESET_MS = 30_000L
+        private val RECONNECT_DELAYS_MS = longArrayOf(2_000L, 4_000L, 8_000L, 12_000L, 15_000L)
     }
 
     fun isRunning(): Boolean {
@@ -88,7 +96,7 @@ class ScannerController(
             LogLevel.WARN -> Log.w("MhyScanner", message)
             else -> Log.i("MhyScanner", message)
         }
-        val entry = LogEntry(LocalTime.now().format(timeFmt), level, message)
+        val entry = LogEntry(logIdGen.incrementAndGet(), LocalTime.now().format(timeFmt), level, message)
         _logs.update { (it + entry).takeLast(120) }
     }
 
@@ -97,8 +105,8 @@ class ScannerController(
     }
 
     fun startMonitoring(platform: LivePlatform, roomIdOrUrl: String) {
-        if (isRunning()) {
-            appendLog(LogLevel.WARN, "已在监听中，请先停止当前任务")
+        if (isRunning() || _state.value is ScannerState.Confirming) {
+            appendLog(LogLevel.WARN, "当前任务正在执行中，请先等待完成或停止")
             return
         }
 
@@ -140,55 +148,129 @@ class ScannerController(
                 }
                 appendLog(LogLevel.INFO, "SToken 校验通过 (${account.nickname})")
 
-                // 2. Resolve live stream URL
-                val settings = accountStore.settings.value
-                val resolved = streamResolver.resolve(
-                    platform = platform,
-                    roomIdOrUrl = trimmedRoom,
-                    biliCookie = settings.biliCookie,
-                    douyinCookie = settings.douyinCookie
-                )
-                val streamInfo = when (resolved) {
-                    is StreamResolveResult.Success -> resolved
-                    is StreamResolveResult.NotLive -> {
-                        failAndStop(resolved.message)
-                        return@launch
-                    }
-                    is StreamResolveResult.Absent -> {
-                        failAndStop(resolved.message)
-                        return@launch
-                    }
-                    is StreamResolveResult.Error -> {
-                        failAndStop(resolved.message)
-                        return@launch
-                    }
-                }
+                // 2. Resolve live stream URL & monitor with bounded exponential-backoff reconnect
+                var reconnectAttempt = 0
+                var hasEverConnected = false
 
-                appendLog(LogLevel.INFO, "取流成功: ${streamInfo.detail}")
-                _state.value = ScannerState.Monitoring(platform, trimmedRoom, account.nickname)
-                ScannerForegroundService.updateStatus(
-                    context,
-                    "监听中 · ${platform.displayName} $trimmedRoom (${account.nickname})"
-                )
+                while (true) {
+                    val settings = accountStore.settings.value
+                    val resolved = streamResolver.resolve(
+                        platform = platform,
+                        roomIdOrUrl = trimmedRoom,
+                        biliCookie = settings.biliCookie,
+                        douyinCookie = settings.douyinCookie
+                    )
 
-                val engine = LiveStreamScannerEngine(
-                    streamClient = streamHttpClient,
-                    previewEnabledProvider = { accountStore.settings.value.previewEnabled },
-                    tryHarderProvider = { accountStore.settings.value.tryHarder },
-                    maxScanFpsProvider = { accountStore.settings.value.maxScanFps },
-                    onStats = { st -> _stats.value = st },
-                    onPreviewFrame = { bmp -> _previewBitmap.value = bmp },
-                    onLog = { lvl, msg -> appendLog(lvl, msg) },
-                    onQrDetected = { rawText -> handleDecodedQr(rawText, account) }
-                )
-                activeEngine = engine
-                engine.run(this, streamInfo.streamUrl, streamInfo.headers)
+                    val streamInfo = when (resolved) {
+                        is StreamResolveResult.Success -> resolved
+                        is StreamResolveResult.NotLive -> {
+                            failAndStop(resolved.message)
+                            if (hasEverConnected) {
+                                ScannerForegroundService.notifyAlert(
+                                    context,
+                                    "直播已结束",
+                                    "${platform.displayName} $trimmedRoom 当前已下播"
+                                )
+                            }
+                            return@launch
+                        }
+                        is StreamResolveResult.Absent -> {
+                            failAndStop(resolved.message)
+                            return@launch
+                        }
+                        is StreamResolveResult.Error -> {
+                            if (!hasEverConnected || reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
+                                val suffix = if (hasEverConnected) "（已重试 $MAX_RECONNECT_ATTEMPTS 次）" else ""
+                                failAndStop("${resolved.message}$suffix")
+                                if (hasEverConnected) {
+                                    ScannerForegroundService.notifyAlert(
+                                        context,
+                                        "直播流中断",
+                                        "${platform.displayName} $trimmedRoom 重连失败"
+                                    )
+                                }
+                                return@launch
+                            }
+                            val delayMs = RECONNECT_DELAYS_MS[reconnectAttempt.coerceAtMost(RECONNECT_DELAYS_MS.lastIndex)]
+                            reconnectAttempt++
+                            val delaySec = delayMs / 1000L
+                            val msg = "重连取流失败 (${resolved.message})，${delaySec}秒后重试 ($reconnectAttempt/$MAX_RECONNECT_ATTEMPTS)..."
+                            appendLog(LogLevel.WARN, msg)
+                            _state.value = ScannerState.Connecting(msg)
+                            ScannerForegroundService.updateStatus(context, msg)
+                            delay(delayMs)
+                            continue
+                        }
+                    }
 
-                // If stream ended naturally while still in Monitoring state
-                if (_state.value is ScannerState.Monitoring) {
-                    appendLog(LogLevel.WARN, "直播流已断开")
-                    _state.value = ScannerState.Error("直播中断或流已关闭")
-                    ScannerForegroundService.notifyAlert(context, "直播流中断", "${platform.displayName} $trimmedRoom 已停止推流")
+                    appendLog(LogLevel.INFO, "取流成功: ${streamInfo.detail}")
+                    _state.value = ScannerState.Monitoring(platform, trimmedRoom, account.nickname)
+                    ScannerForegroundService.updateStatus(
+                        context,
+                        "监听中 · ${platform.displayName} $trimmedRoom (${account.nickname})"
+                    )
+
+                    val runStartMs = System.currentTimeMillis()
+                    var streamFailure: Exception? = null
+                    val engine = LiveStreamScannerEngine(
+                        streamClient = streamHttpClient,
+                        previewEnabledProvider = { accountStore.settings.value.previewEnabled },
+                        tryHarderProvider = { accountStore.settings.value.tryHarder },
+                        maxScanFpsProvider = { accountStore.settings.value.maxScanFps },
+                        onStats = { st -> _stats.value = st },
+                        onPreviewFrame = { bmp -> _previewBitmap.value = bmp },
+                        onLog = { lvl, msg -> appendLog(lvl, msg) },
+                        onQrDetected = { rawText -> handleDecodedQr(rawText, account) }
+                    )
+                    activeEngine = engine
+                    try {
+                        engine.run(this, streamInfo.streamUrl, streamInfo.headers)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        streamFailure = e
+                    } finally {
+                        activeEngine = null
+                        _previewBitmap.value = null
+                    }
+
+                    val cur = _state.value
+                    if (cur !is ScannerState.Monitoring) {
+                        if (streamFailure != null &&
+                            (cur is ScannerState.PendingConfirm || cur is ScannerState.Confirming || cur is ScannerState.Success || cur is ScannerState.Idle)
+                        ) {
+                            appendLog(LogLevel.INFO, "直播流已随任务结束关闭")
+                        }
+                        break
+                    }
+
+                    hasEverConnected = true
+                    val runDurationMs = System.currentTimeMillis() - runStartMs
+                    if (runDurationMs >= STABLE_RUN_RESET_MS) {
+                        reconnectAttempt = 0
+                    }
+
+                    val reason = streamFailure?.let { it.message ?: it.javaClass.simpleName } ?: "流已关闭"
+                    if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
+                        val finalMsg = "直播中断 ($reason)，已达到最大重连次数 ($MAX_RECONNECT_ATTEMPTS)"
+                        appendLog(LogLevel.WARN, finalMsg)
+                        _state.value = ScannerState.Error(finalMsg)
+                        ScannerForegroundService.notifyAlert(
+                            context,
+                            "直播流中断",
+                            "${platform.displayName} $trimmedRoom 已停止推流或重连失败"
+                        )
+                        break
+                    }
+
+                    val delayMs = RECONNECT_DELAYS_MS[reconnectAttempt.coerceAtMost(RECONNECT_DELAYS_MS.lastIndex)]
+                    reconnectAttempt++
+                    val delaySec = delayMs / 1000L
+                    val retryMsg = "直播流断开 ($reason)，${delaySec}秒后自动重连 ($reconnectAttempt/$MAX_RECONNECT_ATTEMPTS)..."
+                    appendLog(LogLevel.WARN, retryMsg)
+                    _state.value = ScannerState.Connecting(retryMsg)
+                    ScannerForegroundService.updateStatus(context, retryMsg)
+                    delay(delayMs)
                 }
             } catch (_: CancellationException) {
                 appendLog(LogLevel.INFO, "已停止监听")
@@ -197,7 +279,7 @@ class ScannerController(
                 }
             } catch (e: Exception) {
                 val cur = _state.value
-                if (cur is ScannerState.PendingConfirm || cur is ScannerState.Success || cur is ScannerState.Idle) {
+                if (cur is ScannerState.PendingConfirm || cur is ScannerState.Confirming || cur is ScannerState.Success || cur is ScannerState.Idle) {
                     appendLog(LogLevel.INFO, "直播流已随任务结束关闭")
                 } else {
                     failAndStop("监听异常: ${e.message ?: e.javaClass.simpleName}")
@@ -285,13 +367,24 @@ class ScannerController(
     fun confirmPendingLogin() {
         val current = _state.value as? ScannerState.PendingConfirm ?: return
         val pending = current.pending
-        val nextState = ScannerState.Connecting("正在确认登录 ${pending.gameType.displayName}...")
+        val nextState = ScannerState.Confirming("正在确认登录 ${pending.gameType.displayName}...")
         if (!_state.compareAndSet(current, nextState)) return
-        scope.launch {
-            val t0 = System.currentTimeMillis()
-            val ok = finishLogin(pending.account, pending.gameType, pending.passportUrl, t0)
-            if (!ok) {
-                _state.value = ScannerState.Error("确认登录失败（二维码可能已过期）")
+        confirmJob?.cancel()
+        confirmJob = scope.launch {
+            try {
+                val t0 = System.currentTimeMillis()
+                val ok = finishLogin(pending.account, pending.gameType, pending.passportUrl, t0)
+                if (!ok) {
+                    _state.value = ScannerState.Error("确认登录失败（二维码可能已过期）")
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val msg = "确认登录异常: ${e.message ?: e.javaClass.simpleName}"
+                appendLog(LogLevel.ERROR, msg)
+                _state.value = ScannerState.Error(msg)
+            } finally {
+                confirmJob = null
             }
         }
     }
@@ -336,7 +429,8 @@ class ScannerController(
         monitorJob?.cancel()
         monitorJob = null
         _previewBitmap.value = null
-        if (_state.value !is ScannerState.PendingConfirm && _state.value !is ScannerState.Success) {
+        val cur = _state.value
+        if (cur !is ScannerState.PendingConfirm && cur !is ScannerState.Confirming && cur !is ScannerState.Success) {
             _state.value = ScannerState.Idle
         }
         ScannerForegroundService.stop(context)

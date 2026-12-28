@@ -105,6 +105,7 @@ sealed interface ScannerState {
     data class Connecting(val message: String) : ScannerState
     data class Monitoring(val platform: LivePlatform, val roomId: String, val accountName: String) : ScannerState
     data class PendingConfirm(val pending: PendingLoginConfirm) : ScannerState
+    data class Confirming(val message: String) : ScannerState
     data class Success(val gameType: GameType, val accountName: String, val elapsedMs: Long) : ScannerState
     data class Error(val message: String) : ScannerState
 }
@@ -121,6 +122,7 @@ data class ScanStats(
 enum class LogLevel { INFO, WARN, ERROR, SUCCESS }
 
 data class LogEntry(
+    val id: Long,
     val time: String,
     val level: LogLevel,
     val message: String
